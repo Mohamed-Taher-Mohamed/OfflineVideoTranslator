@@ -48,7 +48,7 @@ Chunking, progress, cancel+resume, fingerprints (ASR change redoes ASR; glossary
 7. Hashes are taken at import: they detect damage, not provenance. Catalog sizes are approximate.
 8. Job state with recognised TEXT stays in `temp/jobs/` after success (for cheap re-translation); audio temp files are deleted. Privacy page can wipe it.
 9. SRT is UTF-8 without BOM by default (setting available).
-10. NOT implemented: burned-in (hard) subtitles and video export with a dubbed audio track, dubbing, Android app, iOS, glossary editor UI (glossary is a JSON file chosen in Settings), speaker diarization.
+10. NOT implemented: burned-in (hard) subtitles, Android app, iOS, glossary editor UI (glossary is a JSON file chosen in Settings), manual speaker editor (merge/split/reassign), dubbing GUI pages, dubbing visual timeline/waveform editor. Arabic dubbing itself WORKS (Nabra/Piper voices via sherpa-onnx 1.x, see docs/DUBBING_AR.md). Speaker detection IS implemented (ovt/diarize, ovt/speakers, GUI settings, in-app model download).
 11. The PyInstaller output is large (≈626 MB on Linux) mainly because of ctranslate2/onnxruntime/Qt; size on Windows will differ.
 
 ## 5. Frozen-build evidence (Linux, this sandbox)
@@ -70,3 +70,38 @@ D. `ovt-cli.exe selftest-mt --src-lang en` -> send me the JSON.
 E. Translate a 1-2 minute English clip; open the SRT in your player; tell me what is wrong in the Arabic. Then try one clip in another language (French/Spanish/...: it will pivot through English; download that language's package first).
 F. Disconnect the internet and repeat E; confirm `logs\network.log` has no new BLOCKED lines and Privacy -> "Test internet blocking" says blocked.
 G. Optional: "Export video with subtitles" on a finished job; check the new file in your player.
+
+
+## 7. Update 2026-12-20 (Linux sandbox; Windows still untested)
+- Full suite: **198 passed, 4 skipped** (179 before + 19 new in tests/test_dubbing.py).
+- Speaker detection run for real through the app's own `SherpaDiarizer` (sherpa-onnx 2.0.1, pyannote-segmentation-3-0 + 3D-Speaker ERes2Net embedding): 56.9 s clip with 4 speakers -> 4 speakers found (17 s on CPU). Not yet tried with the default TitaNet model or with the in-app downloader.
+- Dubbing core added (`ovt/dubbing/`): casting, timing fit without trimming text, per-cue cache, mixing (replace/under/duck, ducking measured), video export with a new Arabic audio track. Tested with a TEST-TONE engine: proves LOGIC only. 
+- sherpa-onnx 2.x DLL: the supplied build had a truncated `sherpa-onnx-c-api.dll` (262,144 of 4,294,656 bytes); replaced with the official 2.0.1 file (SHA-256 verified against the wheel RECORD).
+
+## 8. Update 2026-12-20 (second part): real Arabic voice
+- Voices: Nabra-82M (Modern Standard Arabic) + Piper Saudi/Jordan voices, downloaded from inside the program (explicit approval). Measured by TTS->Whisper round trip (rough proxy): Nabra 0.63-0.69 best; details/limits in docs/DUBBING_AR.md.
+- requirements.txt now pins sherpa-onnx `>=1.12,<2` (2.x removed the espeak phonemizer; voices cannot speak). Speaker detection re-verified on 1.13.8 (4 speakers found in the 4-speaker clip).
+- New: `ovt dub`, `ovt tts-voices`, `ovt models download-tts`, real Dubbing page, tts model kind (folder packs), safe tar extraction, ascii_tree() for Arabic paths.
+- Tests: 217 passed, 4 skipped (final count after part 3). A real end-to-end run (Arabic-named folder, 2 speakers, Nabra voice, original track ducked, new MP4 with an added default `ara` AAC track) finished in 24.5 s for 5 sentences.
+- STILL UNTESTED: Windows, the packaged exe (new hidden imports added to packaging/ovt.spec), listening quality (only the Whisper proxy), GPU.
+
+## 9. Update 2026-12-21 (third part)
+- Dubbing page now has a sentence editor: edit text, shift timing, listen to ONE sentence, regenerate ONE sentence (others come from the per-sentence cache; verified: exactly one new generation), manual speaker reassign/merge, save edits to the project, play the mixed result.
+- Rendering rewritten as a streaming WAV writer: 3-hour/2000-sentence timeline measured at +39 MB RAM (the earlier memmap version peaked at 712 MB, which contradicted the "not in RAM" requirement). Disk space is checked first; cancel/failure removes the partial file.
+- Real run repeated with the new renderer (Nabra, 2 speakers, Arabic folder): sentence starts landed 0.06-0.18 s after their slot start.
+- Tests: 217 passed, 4 skipped, 0 failed.
+- STILL UNTESTED: Windows, the packaged exe, listening quality, GPU. Not built: waveform timeline view, side-by-side original/dub compare, per-character stem export, emotion control, lip-sync, automatic speaker split.
+
+## 10. Update 2026-12-21 (fourth part)
+- Added: timeline view with waveforms (original vs dub, coloured speaker blocks, zoom, click-to-select), per-sentence voice/speed override, listen to the ORIGINAL sentence, original-level (dB) control, per-speaker stem WAVs (`--stems`; stems sum to the full dub with difference 0.0 on the real Nabra run).
+- Bug found by the tests and fixed: comparing a numpy array with the string "keep" raised ValueError, which in the real GUI would have been swallowed and the timeline would never have appeared. A sentinel object is used now.
+- Real run repeated: 5 cached sentences -> whole job 1.2 s; timeline rendered with real data and inspected visually (image).
+- Tests: 224 passed, 4 skipped, 0 failed.
+- Not done (reasons in docs/DUBBING_AR.md item 8): emotion control, lip-sync, dialogue/music separation, GPU, drag-to-move blocks, automatic speaker split. STILL UNTESTED: Windows, the packaged exe, listening quality.
+
+## 11. Update 2026-12-21 (fifth part): the remaining items
+- Built: dialogue/music separation (MDX-Net), speaker split, performance styles, draggable timeline blocks, GPU support (detection, CUDA pack downloader with checksum + cuDNN version matching, safe CPU fallback, DirectML in the CI build), Chatterbox engine + reference-voice cloning, Wav2Lip lip-sync pipeline.
+- Verified with REAL models/data: separation (UVR MDX-Net on real speech), speaker split (real 4-speaker recording), GPU pack download from PyPI (1.2 GB, SHA256, PE dependency check), Wav2Lip mel vs original recipe, lip-sync pipeline on a real face photo through real onnxruntime.
+- NOT verified (cannot be, here): Chatterbox with the real weights (Hugging Face is blocked), Wav2Lip real weights, any CUDA execution (no GPU), listening quality of everything, Windows, the packaged exe.
+- Bugs found by the tests and fixed this round: separation segment-seam misalignment; face finder picking a larger false positive (now stricter + continuity); cuDNN version mismatch between ctranslate2's bundled dispatcher (9.10.2.21) and the newest pack (9.29) -> pack now matches the installed ctranslate2; LGPL ffmpeg lacking libx264 -> encoder fallback chain.
+- Tests: 288 passed, 4 skipped, 0 failed (with the opt-in real-model tests enabled).
