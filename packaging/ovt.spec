@@ -20,7 +20,7 @@ if sys.platform == "win32":                       # Visual C++ runtime: several 
                 _seen.add(_n)
 # delvewheel wheels (Windows) keep their DLLs in '<package>.libs' beside the package: PyInstaller does not collect them
 binaries += libs_binaries(["sentencepiece", "ctranslate2", "onnxruntime", "av", "tokenizers", "sherpa_onnx", "faster_whisper", "numpy"])
-hidden += ["ovt.gui.main_window", "ovt.gui.pages_preview", "ovt.cli", "ovt.diagnostics", "ovt.diarize.sherpa_backend",
+hidden += ["ovt.gui.main_window", "ovt.gui.pages_preview", "ovt.cli", "ovt.diagnostics", "ovt.diarize.sherpa_backend", "ovt.dubbing.job", "ovt.lipsync.wav2lip", "ovt.lipsync.faces", "ovt.lipsync.audio", "ovt.dubbing.engines.chatterbox_onnx", "ovt.dubbing.engines.multi", "tokenizers", "ovt.gpu", "ovt.separation.mdx", "ovt.diarize.split", "ovt.dubbing.waveform", "ovt.gui.timeline", "ovt.dubbing.render", "ovt.dubbing.mix", "ovt.dubbing.engines.sherpa_tts", "ovt.gui.pages_dubbing",
            "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets"]
 
 excludes = ["torch", "torchaudio", "torchvision", "tensorflow", "stanza", "spacy", "argostranslate",

@@ -1,0 +1,6 @@
+# Only for running the test-suite (never bundled into the program)
+pytest>=8
+onnx            # builds tiny real ONNX models for the lip-sync / chatterbox tests
+librosa         # checks the Wav2Lip mel front-end against the original recipe
+scipy
+scikit-image    # a real face photo (astronaut) for the lip-sync tests, no download

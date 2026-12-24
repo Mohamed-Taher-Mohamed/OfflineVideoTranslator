@@ -3,9 +3,11 @@ faster-whisper==1.2.1
 ctranslate2>=4.5
 av>=15,<17              # av 19 removed an argument faster-whisper 1.2.1 passes (TypeError: metadata_errors)
 sentencepiece>=0.2
-sherpa-onnx>=1.12,<3        # speaker detection (diarization): small, offline, CPU
+sherpa-onnx>=1.12,<2       # speaker detection AND Arabic voices (Kokoro/Piper need the built-in espeak phonemizer that 2.0 removed; 1.13.8 verified)
 PySide6-Essentials>=6.7,<7
 PySide6-Addons>=6.7,<7      # QtMultimedia: the video preview (adds size; same release train as Essentials)
 pyinstaller>=6.6
 pytest>=8
 # Not pip: ffmpeg.exe + ffprobe.exe go in engines/ (the CI workflow downloads an LGPL build automatically).
+opencv-python-headless>=4.9,<5   # lip-sync: video frames + the face cascade (4.x ships it; 5.x does not)
+tokenizers>=0.15                 # Chatterbox text tokenizer (also pulled in by faster-whisper)
