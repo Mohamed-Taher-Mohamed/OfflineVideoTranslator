@@ -24,7 +24,14 @@ from .errors import ModelIntegrityError, OVTError
 CUDA_PACKAGES = ("nvidia-cublas-cu12", "nvidia-cudnn-cu12")
 CUDA_REQUIRED = ("cublas64_12.dll", "cublasLt64_12.dll", "cudnn64_9.dll")
 MIN_DRIVER = (528, 33)                           # NVIDIA driver needed for CUDA 12 on Windows (minor-version compatibility)
-_NO_WINDOW = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+_IS_WINDOWS = sys.platform == "win32"
+_NO_WINDOW = {"creationflags": 0x08000000} if _IS_WINDOWS else {}
+
+
+def _loadable(names) -> Dict[str, bool]:
+    """name -> can Windows actually load this DLL (always True elsewhere). A separate function so tests can cover both outcomes."""
+    from .winlibs import probe_dlls
+    return probe_dlls(list(names))
 
 
 def file_version(path) -> str:
@@ -243,9 +250,8 @@ def resolve_device(setting: str, paths) -> Tuple[str, str]:
         if setting == "cuda":
             raise OVTError("The GPU pack (NVIDIA cuBLAS/cuDNN) is not installed. Settings -> 'Download GPU pack'.")
         return "cpu", "GPU pack not installed"
-    if sys.platform == "win32":
-        from .winlibs import probe_dlls
-        bad = [n for n, ok in probe_dlls(list(CUDA_REQUIRED)).items() if not ok]
+    if _IS_WINDOWS:
+        bad = [n for n, ok in _loadable(CUDA_REQUIRED).items() if not ok]
         if bad:
             if setting == "cuda":
                 raise OVTError("These GPU libraries cannot be loaded: %s. Re-download the GPU pack." % ", ".join(bad))

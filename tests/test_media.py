@@ -12,7 +12,10 @@ def test_probe_arabic_path_with_spaces_two_tracks_and_sub(ff, media):
     assert abs(info.duration - 12) < 0.6
     assert info.has_video
     assert [t.index for t in info.audio_tracks] == [0, 1]
-    assert [t.language for t in info.audio_tracks] == ["eng", "fra"]
+    langs = [t.language for t in info.audio_tracks]
+    assert langs[0] == "eng" and langs[1] in ("fra", "fre")             # newer ffmpeg writes the ISO 639-2/B code 'fre' into mkv
+    from ovt.media import _ISO3_TO_1
+    assert _ISO3_TO_1[langs[1]] == "fr"                                  # either spelling maps to the same language code
     assert len(info.subtitle_tracks) == 1 and info.subtitle_tracks[0].is_text
 
 

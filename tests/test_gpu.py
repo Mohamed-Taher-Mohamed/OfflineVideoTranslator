@@ -150,7 +150,15 @@ def test_resolve_device_decisions(paths, monkeypatch):
     with pytest.raises(OVTError, match="GPU pack"):
         gpu.resolve_device("cuda", paths)
     _fake_pack(paths)
+    # Behave like Windows on any OS and decide the DLL-loading question ourselves (the fake pack DLLs are not real libraries;
+    # on the real Windows CI they cannot be loaded, which is exactly the 'not loadable' branch below).
+    monkeypatch.setattr(gpu, "_IS_WINDOWS", True)
+    monkeypatch.setattr(gpu, "_loadable", lambda names: {n: True for n in names})
     assert gpu.resolve_device("auto", paths) == ("cuda", "NVIDIA RTX") and gpu.resolve_device("cuda", paths)[0] == "cuda"
+    monkeypatch.setattr(gpu, "_loadable", lambda names: {n: n != "cudnn64_9.dll" for n in names})
+    assert gpu.resolve_device("auto", paths) == ("cpu", "GPU libraries not loadable")              # never fails in auto mode
+    with pytest.raises(OVTError, match="cudnn64_9.dll"):
+        gpu.resolve_device("cuda", paths)                                                          # forced cuda says exactly what is wrong
 
 
 def test_cuda_failure_classifier():

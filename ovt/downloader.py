@@ -176,7 +176,10 @@ def _safe_extract_tar(archive: Path, dest: Path) -> Path:
             target = (dest / m.name).resolve()
             if m.issym() or m.islnk() or m.isdev() or not str(target).startswith(str(dest)):
                 raise ModelIntegrityError("Unsafe entry in the archive: %s" % m.name)
-        tf.extractall(dest)
+        try:
+            tf.extractall(dest, filter="data")          # Python 3.12+ (the default becomes mandatory in 3.14)
+        except TypeError:
+            tf.extractall(dest)
     tops = [d for d in dest.iterdir() if d.is_dir()]
     if len(tops) != 1:
         raise ModelIntegrityError("Unexpected archive layout (expected one folder)")
