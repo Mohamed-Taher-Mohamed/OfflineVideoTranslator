@@ -149,3 +149,173 @@ def download_speaker_package(paths, models, key: str = "titanet-small", progress
                                    source="%s/%s" % (SPK_BASE_URL, emb["file"]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---- Arabic voices (text-to-speech) from the sherpa-onnx releases ----
+TTS_BASE_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
+# Measured on 3 Arabic sentences by TTS -> Whisper-small -> word similarity (a rough proxy, not a listening test).
+TTS_CATALOG = {
+    "nabra-ar": {"file": "nabra-82m-arabic-int8.tar.bz2", "approx_mb": 83, "license": "see model card (check before commercial use)",
+                 "desc": "Nabra-82M: Modern Standard Arabic (Fusha), the clearest voice in my test (similarity 0.69). Slower than real time on a weak CPU. Gives 3 voices: base / deeper / higher."},
+    "piper-sa-miro": {"file": "vits-piper-ar_JO-SA_miro-high.tar.bz2", "approx_mb": 67, "license": "CC BY-NC-SA 4.0 (NON-commercial)",
+                      "desc": "Piper 'miro' (Saudi, high). Fast (about 4x real time) but trained on diacritised text: weaker on plain text (0.55)."},
+    "piper-sa-dii": {"file": "vits-piper-ar_JO-SA_dii-high.tar.bz2", "approx_mb": 67, "license": "CC BY-NC-SA 4.0 (NON-commercial)",
+                     "desc": "Piper 'dii' (Saudi, high). Fast; weaker on plain text (0.46)."},
+    "piper-kareem": {"file": "vits-piper-ar_JO-kareem-medium.tar.bz2", "approx_mb": 67, "license": "UNCLEAR (dataset licence not published)",
+                     "desc": "Piper 'kareem' (Jordan, medium). Fast; weaker on plain text (0.43)."},
+}
+
+
+def _safe_extract_tar(archive: Path, dest: Path) -> Path:
+    """Extract a .tar.bz2 refusing absolute paths, '..', links and devices (a hostile archive cannot escape `dest`).
+    Returns the single top-level folder."""
+    import tarfile
+    dest = Path(dest).resolve()
+    with tarfile.open(archive, "r:bz2") as tf:
+        for m in tf.getmembers():
+            target = (dest / m.name).resolve()
+            if m.issym() or m.islnk() or m.isdev() or not str(target).startswith(str(dest)):
+                raise ModelIntegrityError("Unsafe entry in the archive: %s" % m.name)
+        tf.extractall(dest)
+    tops = [d for d in dest.iterdir() if d.is_dir()]
+    if len(tops) != 1:
+        raise ModelIntegrityError("Unexpected archive layout (expected one folder)")
+    return tops[0]
+
+
+def download_tts_voice(paths, models, key: str = "nabra-ar", progress=None, cancel=None) -> dict:
+    if key not in TTS_CATALOG:
+        raise OVTError("unknown voice: %s (known: %s)" % (key, ", ".join(TTS_CATALOG)))
+    import shutil
+    info = TTS_CATALOG[key]
+    tmp = paths.temp / ("tts-" + key)
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        url = "%s/%s" % (TTS_BASE_URL, info["file"])
+        with netguard.temporarily_online("download voice (" + key + ")"):
+            arc = download_file(url, tmp / "pack.tar.bz2", progress=progress, cancel=cancel)
+        folder = _safe_extract_tar(arc, tmp / "x")
+        return models.import_model("tts", folder, key, name=key, license=info["license"], source=url, languages=["ar"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---- dialogue / music separation models (UVR MDX-Net, ONNX) ----
+SEP_CATALOG = {
+    "mdx-inst-hq3": {"url": "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx",
+                     "approx_mb": 64, "license": "UVR weights: none stated (code MIT) - fine for personal use, check before selling",
+                     "desc": "UVR-MDX-NET Inst HQ 3: removes the voices and keeps music + effects. Trained on music; "
+                             "measured here: speech-only passages drop by 23 dB, music-only passages are kept."},
+}
+
+
+def download_sep_model(paths, models, key: str = "mdx-inst-hq3", progress=None, cancel=None) -> dict:
+    if key not in SEP_CATALOG:
+        raise OVTError("unknown separation model: %s (known: %s)" % (key, ", ".join(SEP_CATALOG)))
+    import shutil
+    info = SEP_CATALOG[key]
+    tmp = paths.temp / ("sep-" + key)
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        with netguard.temporarily_online("download separation model (" + key + ")"):
+            f = download_file(info["url"], tmp / "model.onnx", progress=progress, cancel=cancel)
+        return models.import_model("sep", f, key, name=key, license=info["license"], source=info["url"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---- Chatterbox Multilingual (ONNX) from Hugging Face ----
+CHATTERBOX_REPO = "onnx-community/chatterbox-multilingual-ONNX"
+CHATTERBOX_PARTS = ("speech_encoder", "embed_tokens", "language_model", "conditional_decoder")
+# quantised variants (smaller/faster, some quality loss) are preferred in this order for variant="small"
+CHATTERBOX_SMALL_SUFFIXES = ("_q4f16", "_q4", "_int8", "_quantized", "_fp16")
+
+
+def _hf_json(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": "OfflineVideoTranslator"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def plan_chatterbox_download(listing: dict, variant: str = "full") -> dict:
+    """From the repo's file listing (API with ?blobs=true) choose the files. Names are DISCOVERED: a variant is usable only if
+    all four models exist with the same suffix. Returns {suffix, files: [(path, size, sha256|None)], total}."""
+    files = {f["rfilename"]: f for f in listing.get("siblings", [])}
+
+    def has(suffix):
+        return all(("onnx/%s%s.onnx" % (p, suffix)) in files for p in CHATTERBOX_PARTS)
+    suffix = None
+    if variant == "small":
+        suffix = next((x for x in CHATTERBOX_SMALL_SUFFIXES if has(x)), None)
+    if suffix is None:
+        if not has(""):
+            raise OVTError("The Chatterbox repository layout is not what this program expects (no complete full-precision model set).")
+        suffix = ""
+    chosen = []
+    for p in CHATTERBOX_PARTS:
+        for ext in (".onnx", ".onnx_data"):
+            name = "onnx/%s%s%s" % (p, suffix, ext)
+            if name in files:
+                chosen.append(name)
+    for extra in ("tokenizer.json", "default_voice.wav"):
+        if extra in files:
+            chosen.append(extra)
+    if "tokenizer.json" not in files:
+        raise OVTError("The Chatterbox repository has no tokenizer.json.")
+    out = [(n, int(files[n].get("size") or (files[n].get("lfs") or {}).get("size") or 0), (files[n].get("lfs") or {}).get("sha256")) for n in chosen]
+    return {"suffix": suffix, "files": out, "total": sum(o[1] for o in out)}
+
+
+def download_chatterbox(paths, models, variant: str = "full", progress=None, cancel=None) -> dict:
+    import shutil
+    from .fsutil import ensure_free_space
+    tmp = paths.temp / "chatterbox"
+    shutil.rmtree(tmp, ignore_errors=True)
+    (tmp / "pack").mkdir(parents=True)
+    try:
+        with netguard.temporarily_online("download Chatterbox (Hugging Face)"):
+            plan = plan_chatterbox_download(_hf_json("https://huggingface.co/api/models/%s?blobs=true" % CHATTERBOX_REPO), variant)
+            ensure_free_space(tmp, int(plan["total"] * 2.2) + 200 * 2**20, "Chatterbox")
+            done = 0
+            for name, size, sha in plan["files"]:
+                dest = tmp / "pack" / name
+                download_file("https://huggingface.co/%s/resolve/main/%s" % (CHATTERBOX_REPO, name), dest, expected_sha256=sha,
+                              progress=(lambda d, t, base=done: progress(base + d, plan["total"])) if progress else None, cancel=cancel)
+                done += size
+        (tmp / "pack" / "chatterbox.json").write_text(json.dumps({"suffix": plan["suffix"], "variant": variant}), encoding="utf-8")
+        return models.import_model("tts", tmp / "pack", "chatterbox-ar", name="Chatterbox", license="MIT (Resemble AI)",
+                                   source="huggingface.co/" + CHATTERBOX_REPO, languages=["ar"], move=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---- lip-sync model (Wav2Lip, ONNX) from Hugging Face ----
+LIP_CATALOG = {
+    "wav2lip-gan": {"repo": "bluefoxcreation/Wav2lip-Onnx", "file": "wav2lip_gan.onnx",
+                    "license": "Wav2Lip weights: research / PERSONAL use only (not for commercial use)",
+                    "desc": "Wav2Lip GAN (ONNX). Redraws the mouth of the largest face to follow the dub. Experimental: untested on the real weights."},
+}
+
+
+def download_lip_model(paths, models, key: str = "wav2lip-gan", progress=None, cancel=None) -> dict:
+    import shutil
+    if key not in LIP_CATALOG:
+        raise OVTError("unknown lip-sync model: %s (known: %s)" % (key, ", ".join(LIP_CATALOG)))
+    info = LIP_CATALOG[key]
+    tmp = paths.temp / ("lip-" + key)
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        with netguard.temporarily_online("download lip-sync model (" + key + ")"):
+            listing = _hf_json("https://huggingface.co/api/models/%s?blobs=true" % info["repo"])
+            entry = next((f for f in listing.get("siblings", []) if f["rfilename"] == info["file"]), None)
+            if entry is None:
+                raise OVTError("The model file %s is no longer in the repository %s." % (info["file"], info["repo"]))
+            sha = (entry.get("lfs") or {}).get("sha256")
+            f = download_file("https://huggingface.co/%s/resolve/main/%s" % (info["repo"], info["file"]), tmp / "model.onnx",
+                              expected_sha256=sha, progress=progress, cancel=cancel)
+        return models.import_model("lip", f, key, name=key, license=info["license"], source="huggingface.co/" + info["repo"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

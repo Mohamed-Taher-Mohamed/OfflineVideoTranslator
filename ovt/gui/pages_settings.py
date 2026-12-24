@@ -1,4 +1,4 @@
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QTableWidget, QTableWidgetItem, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
@@ -192,6 +192,23 @@ class SettingsPage(QWidget):
         f.addRow(t("set_beam"), self.cb_beam); f.addRow(t("set_sens"), self.cb_sens); f.addRow(self.cb_mixed); f.addRow(t("set_chunk"), self.sp_chunk); f.addRow(t("set_device"), self.cb_dev); f.addRow(self.cb_keep)
         lay.addWidget(g)
 
+        g = QGroupBox(t("grp_gpu")); gl = QVBoxLayout(g)
+        self.lbl_gpu = QLabel(); self.lbl_gpu.setWordWrap(True)
+        self.lbl_gpu_prog = QLabel(""); self.lbl_gpu_prog.setObjectName("hint")
+        gr = QHBoxLayout()
+        self.b_gpu_dl, self.b_gpu_rm, self.b_gpu_rescan = QPushButton(t("gpu_dl")), QPushButton(t("gpu_remove")), QPushButton(t("gpu_rescan"))
+        for b in (self.b_gpu_dl, self.b_gpu_rm, self.b_gpu_rescan):
+            gr.addWidget(b)
+        gr.addStretch(1)
+        gl.addWidget(self.lbl_gpu); gl.addLayout(gr); gl.addWidget(self.lbl_gpu_prog)
+        lay.addWidget(g)
+        self._gpu_thread, self._gpu_prog = None, [0, 0]
+        self._gpu_timer = QTimer(self); self._gpu_timer.setInterval(500); self._gpu_timer.timeout.connect(self._gpu_tick)
+        self.b_gpu_dl.clicked.connect(self.gpu_download)
+        self.b_gpu_rm.clicked.connect(self.gpu_remove)
+        self.b_gpu_rescan.clicked.connect(self.gpu_refresh)
+        self.gpu_refresh()
+
         row = QHBoxLayout()
         self.b_save = QPushButton(t("set_save")); self.b_save.setObjectName("primary")
         self.b_reset = QPushButton(t("set_reset"))
@@ -276,6 +293,56 @@ class SettingsPage(QWidget):
             target = self.ed_gl.text().strip() or str(self.ctx.paths.settings / "glossary.json")
             dlg.save(target)
             self.ed_gl.setText(target)
+
+    # ---- GPU ----
+    def gpu_refresh(self):
+        from .. import gpu
+        t = self.ctx.t
+        d = gpu.describe(self.ctx.paths)
+        if not d["gpus"]:
+            txt = t("gpu_none")
+        else:
+            g = d["gpus"][0]
+            txt = t("gpu_info") % (g["name"], g["vram_mb"], g["driver"])
+            if not d["driver_ok"]:
+                txt += "\n" + t("gpu_driver_old")
+            st = gpu.pack_status(self.ctx.paths)
+            txt += "\n" + (t("gpu_pack_ready") % (st["size_bytes"] / 2**20) if st["ready"] else
+                           (t("gpu_pack_mismatch") % (st["cudnn"], st["cudnn_wanted"]) if st["mismatch"] else t("gpu_pack_missing")))
+        txt += "\n" + t("gpu_ort") % (", ".join(d["onnx_providers"]) or "-")
+        self.lbl_gpu.setText(txt)
+        self.b_gpu_dl.setEnabled(bool(d["gpus"]) and self._gpu_thread is None)
+
+    def gpu_download(self):
+        from .. import gpu
+        if self._gpu_thread is not None:
+            return
+        if QMessageBox.question(self, self.ctx.t("gpu_dl"), self.ctx.t("gpu_dl_confirm")) != QMessageBox.Yes:
+            return
+        self._gpu_prog = [0, 0]
+        self._gpu_thread = FuncThread(lambda: gpu.download_cuda_pack(self.ctx.paths, progress=lambda d, t: self._gpu_prog.__setitem__(slice(0, 2), [d, t])))
+        self._gpu_thread.ok.connect(self._gpu_done)
+        self._gpu_thread.err.connect(self._gpu_err)
+        self.b_gpu_dl.setEnabled(False)
+        self._gpu_timer.start()
+        self._gpu_thread.start()
+
+    def _gpu_tick(self):
+        d, t = self._gpu_prog
+        self.lbl_gpu_prog.setText(self.ctx.t("gpu_downloading") + (" %d / %d MB" % (d // 2**20, t // 2**20) if t else ""))
+
+    def _gpu_done(self, _st):
+        self._gpu_timer.stop(); self._gpu_thread = None
+        self.lbl_gpu_prog.setText(self.ctx.t("gpu_done")); self.gpu_refresh()
+
+    def _gpu_err(self, code, msg):
+        self._gpu_timer.stop(); self._gpu_thread = None
+        self.lbl_gpu_prog.setText("[%s] %s" % (code, msg)); self.gpu_refresh()
+
+    def gpu_remove(self):
+        from .. import gpu
+        gpu.remove_cuda_pack(self.ctx.paths)
+        self.lbl_gpu_prog.setText(""); self.gpu_refresh()
 
     def save(self, confirm=True):
         s, paths = self.ctx.settings, self.ctx.paths

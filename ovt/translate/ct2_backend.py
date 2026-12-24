@@ -59,12 +59,31 @@ class _Runner:
     def __init__(self, model_dir: Path, spm_file: Path, device="auto", compute_type="auto", threads=0):
         import ctranslate2
         import sentencepiece as spm
-        if compute_type == "auto":
-            compute_type = "int8" if device in ("auto", "cpu") else "default"
-        self.ct = ctranslate2.Translator(str(model_dir), device=device, compute_type=compute_type, intra_threads=threads)
+        self._args = (str(model_dir), compute_type, threads)
+        self.device, self.fallback_note = device, ""
+        try:
+            self.ct = self._make(device)
+        except Exception as e:
+            from ..gpu import is_cuda_failure
+            if device == "cuda" and is_cuda_failure(e):
+                self._to_cpu(e)
+            else:
+                raise
         # Read the file in Python and hand SentencePiece the bytes: its C++ code opens `model_file` with the ANSI
         # code page on Windows, which fails ("No such file ... Error #2") when the path has Arabic letters.
         self.sp = spm.SentencePieceProcessor(model_proto=Path(spm_file).read_bytes())
+
+    def _make(self, device):
+        import ctranslate2
+        model_dir, compute_type, threads = self._args
+        if compute_type == "auto":
+            compute_type = "int8" if device in ("auto", "cpu") else "default"
+        return ctranslate2.Translator(model_dir, device=device, compute_type=compute_type, intra_threads=threads)
+
+    def _to_cpu(self, why):
+        self.device = "cpu"
+        self.fallback_note = "GPU failed (%s); continued on the CPU." % str(why)[:160]
+        self.ct = self._make("cpu")
 
     @staticmethod
     def decode_limit(token_lists) -> int:
@@ -73,10 +92,20 @@ class _Runner:
         return min(256, 3 * max((len(t) for t in token_lists), default=0) + 10)
 
     def _run(self, token_lists, target_prefix, beam):
-        res = self.ct.translate_batch(
-            token_lists, target_prefix=target_prefix, beam_size=beam, length_penalty=0.2,
-            replace_unknowns=False, max_batch_size=1024, batch_type="tokens",
-            max_decoding_length=self.decode_limit(token_lists))
+        def go():
+            return self.ct.translate_batch(
+                token_lists, target_prefix=target_prefix, beam_size=beam, length_penalty=0.2,
+                replace_unknowns=False, max_batch_size=1024, batch_type="tokens",
+                max_decoding_length=self.decode_limit(token_lists))
+        try:
+            res = go()
+        except Exception as e:
+            from ..gpu import is_cuda_failure
+            if self.device == "cuda" and is_cuda_failure(e):
+                self._to_cpu(e)
+                res = go()
+            else:
+                raise
         return [r.hypotheses[0] for r in res]
 
     def decode(self, tokens):

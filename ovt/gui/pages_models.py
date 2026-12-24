@@ -19,7 +19,7 @@ class ModelsPage(QWidget):
         lay = QVBoxLayout(self)
         row = QHBoxLayout()
         self.b = {}
-        for k in ("m_import_asr", "m_import_mt_file", "m_import_mt_dir", "m_verify", "m_delete", "m_set_default", "m_download"):
+        for k in ("m_import_asr", "m_import_mt_file", "m_import_mt_dir", "m_import_tts", "m_import_sep", "m_import_lip", "m_verify", "m_delete", "m_set_default", "m_download"):
             self.b[k] = QPushButton(t(k))
             row.addWidget(self.b[k])
         row.addStretch(1)
@@ -37,6 +37,9 @@ class ModelsPage(QWidget):
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
         self.b["m_import_asr"].clicked.connect(self.import_asr)
+        self.b["m_import_tts"].clicked.connect(lambda: self.import_pack("tts"))
+        self.b["m_import_sep"].clicked.connect(lambda: self.import_pack("sep"))
+        self.b["m_import_lip"].clicked.connect(lambda: self.import_pack("lip"))
         self.b["m_import_mt_file"].clicked.connect(self.import_mt_file)
         self.b["m_import_mt_dir"].clicked.connect(self.import_mt_dir)
         self.b["m_verify"].clicked.connect(self.verify)
@@ -110,6 +113,17 @@ class ModelsPage(QWidget):
             if mid:
                 self.do_import("mt", f, mid, lic)
 
+    def import_pack(self, kind):
+        """Voice pack (a FOLDER) or a separation / lip-sync model (one .onnx file) downloaded elsewhere."""
+        if kind == "tts":
+            path = QFileDialog.getExistingDirectory(self, self.ctx.t("m_import_tts"))
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, self.ctx.t("m_import_" + kind), "", "ONNX (*.onnx)")
+        if path:
+            mid, lic = self.ask_id(path.replace("\\", "/").rstrip("/").split("/")[-1].rsplit(".", 1)[0])
+            if mid:
+                self.do_import(kind, path, mid, lic)
+
     def import_mt_dir(self):
         d = QFileDialog.getExistingDirectory(self, self.ctx.t("m_import_mt_dir"))
         if d:
@@ -161,6 +175,9 @@ class ModelsPage(QWidget):
         sub3 = menu.addMenu(t("m_dl_spk"))
         for key, info in downloader.SPK_EMBEDDINGS.items():
             sub3.addAction("%s  (~%d MB)" % (key, info["approx_mb"] + 7), lambda k=key: self.download_spk(k))
+        sub4 = menu.addMenu(t("m_dl_tts"))
+        for key, info in downloader.TTS_CATALOG.items():
+            sub4.addAction("%s  (~%d MB)" % (key, info["approx_mb"]), lambda k=key: self.download_tts(k))
         sub2 = menu.addMenu(t("m_dl_mt"))
         idx = 0 if self.ctx.i18n.lang == "ar" else 1
         for code, names in LANG_NAMES.items():
@@ -190,6 +207,15 @@ class ModelsPage(QWidget):
             s.save(self.ctx.paths)
             self.status.setText(self.ctx.t("m_dl_done") + ": " + m["id"]); self.refresh()
         self.run_bg(lambda: downloader.download_speaker_package(self.ctx.paths, self.ctx.models, key), ok)
+
+    def download_tts(self, key):
+        info = downloader.TTS_CATALOG[key]
+        if self.job or not self.confirm_online("%s (~%d MB)\n%s" % (key, info["approx_mb"], info["license"])):
+            return
+
+        def ok(m):
+            self.status.setText(self.ctx.t("m_dl_done") + ": " + m["id"]); self.refresh()
+        self.run_bg(lambda: downloader.download_tts_voice(self.ctx.paths, self.ctx.models, key), ok)
 
     def download_mt(self, lang):
         if self.job:

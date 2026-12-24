@@ -20,13 +20,15 @@ def _p(args) -> Paths:
 
 
 def build_pipeline(paths, settings, opts: JobOptions, progress=None, cancel=None) -> Pipeline:
+    from . import gpu
+    device, _why = gpu.resolve_device(settings.device, paths)       # 'cuda' only when GPU + driver + pack are all in place
     mm = ModelManager(paths)
     ff = FFmpeg(paths.engines)
 
     def asr_factory():
         from .asr.faster_whisper_backend import FasterWhisperBackend
         m = mm.require("asr", opts.asr_model_id)
-        return FasterWhisperBackend(m["path"], settings.device, settings.compute_type, beam_size=settings.beam_size,
+        return FasterWhisperBackend(m["path"], device, settings.compute_type, beam_size=settings.beam_size,
                                      sensitivity=settings.speech_sensitivity, multilingual=settings.mixed_languages,
                                      word_timestamps=settings.smart_split or settings.detect_speakers,
                                      vad_min_silence_ms=500 if settings.smart_split else 2000)
@@ -48,7 +50,7 @@ def build_pipeline(paths, settings, opts: JobOptions, progress=None, cancel=None
         if not pk:
             from .errors import ModelMissingError
             raise ModelMissingError("No translation model is installed. Import one (Models page / `models import --kind mt`).")
-        return CT2Translator(pk, paths.models / "mt-extracted", settings.device, settings.compute_type)
+        return CT2Translator(pk, paths.models / "mt-extracted", device, settings.compute_type)
 
     def diarizer_factory():
         from .diarize.sherpa_backend import SherpaDiarizer
@@ -104,15 +106,30 @@ def main(argv=None) -> int:
     m = sp.add_parser("models"); ms = m.add_subparsers(dest="mcmd", required=True)
     ms.add_parser("list")
     i = ms.add_parser("import")
-    i.add_argument("--kind", choices=["asr", "mt", "spk"], required=True); i.add_argument("--id", required=True)
+    i.add_argument("--kind", choices=["asr", "mt", "spk", "tts", "sep", "lip"], required=True); i.add_argument("--id", required=True)
     i.add_argument("--path", required=True); i.add_argument("--license", default=""); i.add_argument("--source", default="")
     v = ms.add_parser("verify"); v.add_argument("--kind", required=True); v.add_argument("--id", required=True)
     d = ms.add_parser("delete"); d.add_argument("--kind", required=True); d.add_argument("--id", required=True)
     dl = ms.add_parser("download"); dl.add_argument("key", choices=list(ASR_CATALOG))
+    from .downloader import LIP_CATALOG, SEP_CATALOG, TTS_CATALOG
+    dl_lip = ms.add_parser("download-lip", help="download the lip-sync model (needs --allow-network)"); dl_lip.add_argument("key", choices=list(LIP_CATALOG))
+    ds = ms.add_parser("download-sep", help="download the dialogue/music separation model (needs --allow-network)"); ds.add_argument("key", choices=list(SEP_CATALOG))
+    dt = ms.add_parser("download-tts", help="download an Arabic voice (needs --allow-network)"); dt.add_argument("key", choices=list(TTS_CATALOG))
     s = sp.add_parser("selftest-mt"); s.add_argument("--src-lang", required=True); s.add_argument("--tgt-lang", default="ar")
     s = sp.add_parser("diarize", help="show who speaks when in a 16 kHz WAV / any media file")
     s.add_argument("file"); s.add_argument("--spk-model", required=True); s.add_argument("--speakers", type=int, default=0)
     s.add_argument("--threshold", type=float, default=0.8)
+    sp.add_parser("tts-voices", help="list the installed Arabic voices")
+    s = sp.add_parser("dub", help="Arabic dubbing from a finished project (*.ovtproject.json)")
+    s.add_argument("project"); s.add_argument("--video", default=""); s.add_argument("--out-dir", default="")
+    s.add_argument("--cast", default="", help="speaker=voice pairs, e.g. 0=nabra-ar:base,1=nabra-ar:deep (default: automatic)")
+    s.add_argument("--mode", choices=["replace", "under", "duck", "background"], default="duck",
+                   help="original soundtrack: replace=none, under=lowered, duck=lowered while the dub speaks, background=dialogue REMOVED (needs a separation model)")
+    s.add_argument("--original-db", type=float, default=-18.0)
+    s.add_argument("--only-original-track", action="store_true", help="the new video keeps only the Arabic audio")
+    s.add_argument("--audio-only", action="store_true", help="write the WAV files but not a new video")
+    s.add_argument("--stems", action="store_true", help="also write one WAV per speaker")
+    s.add_argument("--lipsync", action="store_true", help="EXPERIMENTAL: redraw the speaking face's mouth to follow the dub (needs the lip-sync model)")
     sp.add_parser("diag")
     sp.add_parser("reset-settings")
     sp.add_parser("clean-jobs")
@@ -120,7 +137,9 @@ def main(argv=None) -> int:
 
     paths = _p(a)
     settings = Settings.load(paths)
-    allow_net = a.allow_network and a.cmd == "models" and getattr(a, "mcmd", "") == "download"
+    from . import gpu
+    gpu.activate(paths)                              # make a previously downloaded GPU pack loadable (no-op otherwise)
+    allow_net = a.allow_network and a.cmd == "models" and getattr(a, "mcmd", "") in ("download", "download-tts", "download-sep", "download-lip")
     if settings.offline_mode and not allow_net:
         netguard.enable_offline(paths.logs / "network.log")
     try:
@@ -132,6 +151,18 @@ def main(argv=None) -> int:
                 for x in mm.list():
                     print("%-4s %-20s %-10s %8.1f MB  %s  [%s]" % (x["kind"], x["id"], x["version"] or "-",
                           x["size_bytes"] / 2**20, ",".join(x["languages"]), x["license"]))
+            elif a.mcmd == "download-lip":
+                from .downloader import download_lip_model
+                m = download_lip_model(paths, mm, a.key)
+                print("installed lip-sync model %s (%.1f MB)" % (m["id"], m["size_bytes"] / 2**20))
+            elif a.mcmd == "download-sep":
+                from .downloader import download_sep_model
+                m = download_sep_model(paths, mm, a.key)
+                print("installed separation model %s (%.1f MB)" % (m["id"], m["size_bytes"] / 2**20))
+            elif a.mcmd == "download-tts":
+                from .downloader import download_tts_voice
+                m = download_tts_voice(paths, mm, a.key)
+                print("installed voice %s (%.1f MB)" % (m["id"], m["size_bytes"] / 2**20))
             elif a.mcmd == "import":
                 x = mm.import_model(a.kind, a.path, a.id, license=a.license, source=a.source)
                 print("imported", x["id"], "(%d files, %.1f MB)" % (len(x["files"]), x["size_bytes"] / 2**20))
@@ -158,6 +189,23 @@ def main(argv=None) -> int:
             ff.extract_wav(a.file, 0, 0, max(ff.probe(a.file).duration, 1.0), wav)
             turns = SherpaDiarizer(d / "segmentation.onnx", d / "embedding.onnx", a.speakers, a.threshold).diarize(wav)
             print(json.dumps({"speakers": len({t.speaker for t in turns}), "turns": [t.to_dict() for t in turns]}, indent=1))
+        elif a.cmd == "tts-voices":
+            from .dubbing.engines.sherpa_tts import SherpaTTSEngine
+            vs = SherpaTTSEngine(ModelManager(paths)).voices()
+            for v in vs:
+                print("%-24s %-28s commercial:%-10s %s" % (v.id, v.name, v.commercial_use, v.notes))
+            if not vs:
+                print("no voices installed (ovt --allow-network models download-tts nabra-ar)")
+        elif a.cmd == "dub":
+            from .dubbing.job import parse_cast, run_dub
+            last = [""]
+
+            def prog(done, total, msg):
+                if msg != last[0] and (done == total or done % 5 == 0 or done == 0):
+                    last[0] = msg; print("  [%d/%d] %s" % (done, total, msg), flush=True)
+            res = run_dub(paths, a.project, cast=parse_cast(a.cast), mode=a.mode, original_db=a.original_db, out_dir=a.out_dir or None,
+                          keep_original=not a.only_original_track, video=a.video or None, export_video=not a.audio_only, progress=prog, stems=a.stems, device=settings.device, lipsync=a.lipsync)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
         elif a.cmd == "diag":
             from .diagnostics import format_report, run_diagnostics
             rep = format_report(run_diagnostics(paths))

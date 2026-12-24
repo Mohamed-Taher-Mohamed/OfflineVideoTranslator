@@ -51,3 +51,31 @@ class FuncThread(QThread):
             self.err.emit(e.code, str(e))
         except Exception as e:
             self.err.emit("internal", "%s: %s" % (type(e).__name__, e))
+
+
+class DubThread(QThread):
+    """Runs the whole dubbing job (voices -> mix -> new video) off the GUI thread."""
+    progress = Signal(int, int, str)
+    done = Signal(object)
+    failed = Signal(str, str)
+    cancelled = Signal()
+
+    def __init__(self, paths, project, engine, cast, mode, keep_original, export_video, out_dir=None, regenerate=None, stems=False, original_db=-18.0, device="cpu", lipsync=False, parent=None):
+        super().__init__(parent)
+        self.args = dict(paths=paths, project=project, engine=engine, cast=cast, mode=mode, keep_original=keep_original,
+                         export_video=export_video, out_dir=out_dir, regenerate=regenerate, stems=stems, original_db=original_db, device=device, lipsync=lipsync)
+        self.cancel_event = threading.Event()
+
+    def request_cancel(self):
+        self.cancel_event.set()
+
+    def run(self):
+        from ..dubbing.job import run_dub
+        try:
+            self.done.emit(run_dub(progress=lambda d, t, m: self.progress.emit(int(d), int(t), str(m)), cancel=self.cancel_event, **self.args))
+        except CancelledError:
+            self.cancelled.emit()
+        except OVTError as e:
+            self.failed.emit(e.code, str(e))
+        except Exception as e:
+            self.failed.emit("internal", "%s: %s" % (type(e).__name__, e))

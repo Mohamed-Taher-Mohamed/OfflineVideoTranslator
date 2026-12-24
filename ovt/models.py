@@ -9,6 +9,7 @@ expected_sha256 to import_model for that).
 """
 import hashlib
 import json
+import os
 import re
 import shutil
 import zipfile
@@ -22,6 +23,7 @@ from . import netguard
 MANIFEST = "model.ovt.json"
 ASR_REQUIRED = ("model.bin", "config.json", "tokenizer.json")
 SPK_REQUIRED = ("segmentation.onnx", "embedding.onnx")
+KINDS = ("asr", "mt", "spk", "tts", "sep", "lip")
 
 # Static catalog (no network needed to read it). Sizes are APPROXIMATE, from memory of the
 # published repos, and must be re-verified against the real download before being shown as facts.
@@ -51,6 +53,23 @@ def _safe_id(model_id: str) -> str:
     return model_id
 
 
+def detect_tts_pack(d: Path) -> str:
+    """'kokoro' (Kokoro / Nabra style) or 'vits' (Piper) or '' when the folder is not a usable voice pack."""
+    d = Path(d)
+    root = d / "onnx" if (d / "onnx").is_dir() else d
+    if (d / "tokenizer.json").is_file() or (root / "tokenizer.json").is_file():
+        if all(any(root.glob(stem + "*.onnx")) for stem in ("language_model", "speech_encoder", "embed_tokens", "conditional_decoder")):
+            return "chatterbox"
+    if not (d / "tokens.txt").is_file():
+        return ""
+    onnx = [f for f in d.glob("*.onnx")]
+    if not onnx:
+        return ""
+    if (d / "voices.bin").is_file():
+        return "kokoro"
+    return "vits"
+
+
 class ModelManager:
     def __init__(self, paths):
         self.paths = paths
@@ -60,7 +79,7 @@ class ModelManager:
 
     def list(self, kind: Optional[str] = None) -> List[Dict]:
         out = []
-        for k in ([kind] if kind else ["asr", "mt", "spk"]):
+        for k in ([kind] if kind else list(KINDS)):
             base = self.paths.models / k
             if not base.is_dir():
                 continue
@@ -82,7 +101,7 @@ class ModelManager:
 
     def import_model(self, kind: str, src, model_id: str, name: str = "", version: str = "",
                      languages: Optional[List[str]] = None, license: str = "", source: str = "",
-                     expected_sha256: Optional[Dict[str, str]] = None) -> Dict:
+                     expected_sha256: Optional[Dict[str, str]] = None, move: bool = False) -> Dict:
         src = Path(src)
         dest = self._dir(kind, model_id)
         staging = dest.with_name(dest.name + ".importing")
@@ -134,20 +153,41 @@ class ModelManager:
                 for f in SPK_REQUIRED:
                     shutil.copy2(src / f, staging / f)
                 languages = languages or ["any (speaker voices)"]
+            elif kind in ("sep", "lip"):              # separation / lip-sync model: one .onnx file
+                f = src if src.is_file() else next(iter(sorted(src.glob("*.onnx"))), None)
+                if f is None or f.suffix.lower() != ".onnx":
+                    raise ModelIntegrityError("This model must be an .onnx file.")
+                shutil.copy2(f, staging / "model.onnx")
+                languages = languages or []
+            elif kind == "tts":                       # voice pack = a whole folder (model + tokens + espeak-ng-data ...)
+                if not src.is_dir():
+                    raise OVTError("A voice pack must be a folder: %s" % src)
+                mt_type = detect_tts_pack(src)
+                if not mt_type:
+                    raise ModelIntegrityError("Not a supported voice pack. Expected a Kokoro/Nabra folder (model*.onnx, voices.bin, "
+                                              "tokens.txt) or a Piper/VITS folder (*.onnx, tokens.txt).")
+                if move:                              # big packs (GBs): rename instead of copying twice
+                    for f in sorted(x for x in src.rglob("*") if x.is_file()):
+                        t = staging / f.relative_to(src)
+                        t.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(f, t)
+                else:
+                    shutil.copytree(src, staging, dirs_exist_ok=True)
+                languages = languages or ["ar"]
             else:
                 raise OVTError("unknown model kind: %s" % kind)
 
             files = {}
             total = 0
-            for f in sorted(staging.iterdir()):
-                files[f.name] = {"sha256": sha256_file(f), "size": f.stat().st_size}
+            for f in sorted(x for x in staging.rglob("*") if x.is_file()):
+                files[f.relative_to(staging).as_posix()] = {"sha256": sha256_file(f), "size": f.stat().st_size}
                 total += f.stat().st_size
             for fname, want in (expected_sha256 or {}).items():
                 if files.get(fname, {}).get("sha256") != want.lower():
                     raise ModelIntegrityError("Checksum mismatch for %s (expected %s)" % (fname, want))
             manifest = {"id": model_id, "kind": kind, "name": name or model_id, "version": version,
                         "languages": languages, "license": license or "UNSPECIFIED - check before distributing",
-                        "source": source or "local import", "mt_type": mt_type, "files": files, "size_bytes": total}
+                        "source": source or "local import", "mt_type": mt_type, "tts_type": mt_type if kind == "tts" else "", "files": files, "size_bytes": total}
             atomic_write_json(staging / MANIFEST, manifest)
             backup = None
             if dest.exists():                       # keep the previous version until the new one is in place

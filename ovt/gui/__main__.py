@@ -18,6 +18,8 @@ def main():
     app = QApplication(sys.argv)
     paths = Paths().ensure()
     settings = Settings.load(paths)
+    from .. import gpu
+    gpu.activate(paths)
     if settings.offline_mode:
         netguard.enable_offline(paths.logs / "network.log")
     ctx = Ctx(paths, settings, ModelManager(paths),

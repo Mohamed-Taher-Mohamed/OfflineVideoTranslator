@@ -54,6 +54,7 @@ def open_folder(path):
 
 class HomePage(QWidget):
     open_in_editor = Signal(str)
+    open_in_dubbing = Signal(str)
     open_in_preview = Signal(str, str)
     status_message = Signal(str)
 
@@ -74,7 +75,7 @@ class HomePage(QWidget):
         lay = QVBoxLayout(self)
         self.btn = {}
         rows = (("add_videos", "remove", "start_all", "pause", "resume", "cancel", "retry"),
-                ("open_folder", "report", "preview_btn", "edit_result", "export_video"))
+                ("open_folder", "report", "preview_btn", "edit_result", "dub_result", "export_video"))
         for keys in rows:                       # two rows: ten buttons do not fit in one line of a normal window
             row = QHBoxLayout()
             for key in keys:
@@ -155,6 +156,7 @@ class HomePage(QWidget):
         self.btn["open_folder"].clicked.connect(self.open_results)
         self.btn["report"].clicked.connect(self.show_report)
         self.btn["edit_result"].clicked.connect(self.edit_selected)
+        self.btn["dub_result"].clicked.connect(self.dub_selected)
         self.btn["preview_btn"].clicked.connect(self.preview_selected)
         self.btn["export_video"].clicked.connect(self.export_selected)
         self.table.itemSelectionChanged.connect(self.on_select)
@@ -270,6 +272,7 @@ class HomePage(QWidget):
         b["preview_btn"].setEnabled(it is not None and it.result is not None and ("project" in it.result.outputs or "srt" in it.result.outputs))
         b["export_video"].setEnabled(not busy and it is not None and it.result is not None and "srt" in it.result.outputs)
         b["edit_result"].setEnabled(it is not None and it.result is not None and "project" in it.result.outputs)
+        b["dub_result"].setEnabled(it is not None and it.result is not None and "project" in it.result.outputs)
 
     def on_select(self):
         it = self.selected()
@@ -523,6 +526,11 @@ class HomePage(QWidget):
         if it and it.result:
             subs = it.result.outputs.get("project") or it.result.outputs.get("srt")
             self.open_in_preview.emit(it.path, subs)
+
+    def dub_selected(self):
+        it = self.selected()
+        if it and it.result and "project" in it.result.outputs:
+            self.open_in_dubbing.emit(it.result.outputs["project"])
 
     def edit_selected(self):
         it = self.selected()

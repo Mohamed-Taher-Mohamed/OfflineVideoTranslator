@@ -8,7 +8,8 @@ from .context import Ctx
 from .i18n import I18n
 from .pages_editor import EditorPage
 from .pages_home import HomePage
-from .pages_misc import DubbingPage, LogsPage, PrivacyPage
+from .pages_dubbing import DubbingPage
+from .pages_misc import LogsPage, PrivacyPage
 from .pages_models import ModelsPage
 from .pages_preview import PreviewPage
 from .pages_settings import SettingsPage
@@ -57,6 +58,7 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(0)
         home = self.pages["nav_home"]
         home.open_in_editor.connect(self.open_editor)
+        home.open_in_dubbing.connect(self.open_dubbing)
         home.open_in_preview.connect(self.open_preview)
         home.status_message.connect(self.status.setText)
         self.pages["nav_settings"].applied.connect(self.on_settings_applied)
@@ -73,6 +75,8 @@ class MainWindow(QMainWindow):
             self.pages[key].refresh()
         elif key == "nav_home":
             self.pages[key].refresh()
+        elif key == "nav_dubbing":
+            self.pages[key].refresh()
 
     def update_banner(self):
         off = netguard.is_offline()
@@ -83,6 +87,10 @@ class MainWindow(QMainWindow):
     def open_preview(self, video, subs):
         self.pages["nav_preview"].open_preview(video, subs)
         self.nav.setCurrentRow([k for k, _ in NAV].index("nav_preview"))
+
+    def open_dubbing(self, path):
+        self.pages["nav_dubbing"].load(path)
+        self.nav.setCurrentRow([k for k, _ in NAV].index("nav_dubbing"))
 
     def open_editor(self, path):
         self.pages["nav_editor"].load(path)

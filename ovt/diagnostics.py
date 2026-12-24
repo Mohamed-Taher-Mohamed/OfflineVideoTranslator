@@ -64,6 +64,16 @@ def run_diagnostics(paths) -> List[Check]:
             ctranslate2.get_cuda_device_count())
     out.append(_try("ctranslate2 (engine)", ct2))
 
+    def gpu_info():                                   # informational: never a failure (the program runs on the CPU anyway)
+        from . import gpu
+        d = gpu.describe(paths)
+        g = d["gpus"][0] if d["gpus"] else None
+        dev, why = gpu.resolve_device("auto", paths)
+        return "%s | GPU pack: %s | onnxruntime providers: %s | 'auto' would use: %s (%s)" % (
+            ("%s %d MB driver %s" % (g["name"], g["vram_mb"], g["driver"])) if g else "no NVIDIA GPU",
+            "ready" if d["pack_ready"] else "not installed", ",".join(d["onnx_providers"]) or "-", dev, why)
+    out.append(_try("GPU", gpu_info))
+
     def spm():
         try:
             import sentencepiece
@@ -85,7 +95,10 @@ def run_diagnostics(paths) -> List[Check]:
 
     def sherpa():
         import sherpa_onnx
-        return "sherpa-onnx %s (speaker detection)" % getattr(sherpa_onnx, "__version__", "?")
+        ver = getattr(sherpa_onnx, "__version__", "0")
+        if int(ver.split(".")[0]) >= 2:
+            raise RuntimeError("sherpa-onnx %s: the Arabic voices need 1.x (2.0 removed the espeak phonemizer); see requirements.txt" % ver)
+        return "sherpa-onnx %s (speaker detection + Arabic voices)" % ver
     out.append(_try("sherpa-onnx (speakers)", sherpa))
 
     def fw():

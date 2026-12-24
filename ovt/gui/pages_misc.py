@@ -111,12 +111,3 @@ class PrivacyPage(QWidget):
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True, exist_ok=True)
         self.res.setText(self.ctx.t("p_done"))
-
-
-class DubbingPage(QWidget):
-    def __init__(self, ctx, parent=None):
-        super().__init__(parent)
-        lay = QVBoxLayout(self)
-        h = QLabel(ctx.t("dub_title")); h.setStyleSheet("font-size:18px;font-weight:bold;")
-        p = QLabel(ctx.t("dub_text")); p.setWordWrap(True)
-        lay.addWidget(h); lay.addWidget(p); lay.addStretch(1)

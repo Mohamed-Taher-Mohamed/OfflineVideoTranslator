@@ -48,3 +48,29 @@ def ascii_path(path) -> str:
             continue
     raise OVTError("Cannot read '%s': its path has non-English characters and no ASCII-only temporary folder is "
                    "available. Move the program folder to a path like C:\\OVT." % p)
+
+
+def ascii_tree(path) -> str:
+    """Like ascii_path() but for a whole FOLDER (e.g. espeak-ng-data): returns the folder itself when its path is
+    ASCII, else a cached ASCII-path copy of the folder."""
+    p = Path(path)
+    if _is_ascii(p):
+        return str(p)
+    files = [f for f in p.rglob("*") if f.is_file()]
+    sig = "%s|%d|%d" % (p.resolve(), len(files), sum(f.stat().st_size for f in files))
+    key = hashlib.sha1(sig.encode("utf-8")).hexdigest()[:16]
+    for root in _cache_roots():
+        dest = root / "ovt_ascii" / key / "tree"
+        if not _is_ascii(dest):
+            continue
+        try:
+            done = dest.parent / "complete"
+            if not done.exists():
+                shutil.rmtree(dest, ignore_errors=True)
+                shutil.copytree(p, dest)
+                done.write_text("ok")
+            return str(dest)
+        except OSError:
+            continue
+    raise OVTError("Cannot read '%s': its path has non-English characters and no ASCII-only temporary folder is "
+                   "available. Move the program folder to a path like C:\\OVT." % p)
