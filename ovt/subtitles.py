@@ -1,6 +1,6 @@
 """Subtitle model, parsers (SRT/VTT/ASS/SSA), writer, validator and timing tools."""
 import re
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, fields, asdict
 from pathlib import Path
 from typing import List
 
@@ -32,7 +32,9 @@ class Cue:
 
     @classmethod
     def from_dict(cls, d):
-        return cls(**d)
+        # a project cue may carry extra keys (dub_voice, dub_shift, ...): they are not part of the subtitle
+        names = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in names})
 
 
 # ---------- time ----------
@@ -62,14 +64,23 @@ def read_text_guess(path) -> str:
         return raw[3:].decode("utf-8")
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return raw.decode("utf-16")
-    for enc in ("utf-8", "cp1256", "cp1252"):
-        try:
-            return raw.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", "replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    # Old 8-bit files. cp1256 (Arabic) decodes almost any byte, so a Western European file would silently turn into
+    # garbage: in real Arabic text words are wholly Arabic, in garbage Latin and Arabic letters mix inside words.
+    arabic = raw.decode("cp1256", "replace")
+    words = arabic.split()
+    mixed = sum(1 for w in words if _LATIN.search(w) and _AR_CHAR.search(w))
+    pure = sum(1 for w in words if _AR_CHAR.search(w) and not _LATIN.search(w))
+    if mixed > pure:
+        return raw.decode("cp1252", "replace")
+    return arabic
 
 
+_LATIN = re.compile(r"[A-Za-z]")
+_AR_CHAR = re.compile(r"[\u0600-\u06ff]")
 _TAGS = re.compile(r"<[^>]+>|\{\\[^}]*\}")
 
 

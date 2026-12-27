@@ -183,7 +183,13 @@ class HomePage(QWidget):
         self.add_paths(files)
 
     def add_paths(self, paths):
-        ff = self.ctx.ffmpeg_factory()
+        if not paths:
+            return
+        try:
+            ff = self.ctx.ffmpeg_factory()
+        except OVTError as e:
+            QMessageBox.warning(self, self.ctx.t("setup_title"), str(e))
+            return
         for p in paths:
             if any(os.path.abspath(i.path) == os.path.abspath(p) for i in self.ctx.items):
                 self.status_message.emit("%s: %s" % (Path(p).name, self.ctx.t("dup_file")))
@@ -543,7 +549,11 @@ class HomePage(QWidget):
             return
         from ..export import export_with_subtitles
         from .workers import FuncThread
-        ff = self.ctx.ffmpeg_factory()
+        try:
+            ff = self.ctx.ffmpeg_factory()
+        except OVTError as e:
+            self.status_message.emit(str(e))
+            return
         self.status_message.emit(self.ctx.t("m_working"))
         self._export = FuncThread(lambda: export_with_subtitles(ff, it.path, it.result.outputs["srt"], self.ctx.settings.output_dir or None))
 

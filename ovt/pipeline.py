@@ -216,6 +216,7 @@ class Pipeline:
                     if saved["segments"] and not dominant:
                         dominant = saved["language"]
                     segments += [Segment(**s) for s in saved["segments"]]
+                    self._report_dropped(saved.get("dropped"), res)
                     self._emit("asr", 0.7 * (k + 1) / n, "Resumed chunk %d/%d" % (k + 1, n), k + 1, n)
                     continue
                 if backend is None:
@@ -246,11 +247,14 @@ class Pipeline:
                         wav.unlink()
                 for s in segs:
                     s.shift(start)                       # also moves the word timings
-                segs = dedupe_repeats(segs)
+                dropped = []
+                segs = dedupe_repeats(segs, dropped=dropped)
+                self._report_dropped(dropped, res)
                 if segs and not dominant:
                     dominant = clang
                 atomic_write_json(cf, {"fingerprint": fp, "language": clang, "language_prob": prob,
-                                       "chunk_start": start, "chunk_end": end, "segments": [s.to_dict() for s in segs]})
+                                       "chunk_start": start, "chunk_end": end, "segments": [s.to_dict() for s in segs],
+                                       "dropped": dropped})
                 segments += segs
                 self._emit("asr", 0.7 * (k + 1) / n, "Chunk %d/%d done" % (k + 1, n), k + 1, n,
                            detail=tail_lines(["[%s] %s" % (clock(s.start), s.text) for s in segs]) if segs else "")
@@ -261,6 +265,13 @@ class Pipeline:
         if o.smart_split:                              # cut at pauses; saved chunks keep the raw segments + words
             segments = resegment(segments, SplitOptions(pause=o.split_pause))
         return segments, (o.source_lang or dominant or "")
+
+    @staticmethod
+    def _report_dropped(dropped, res):
+        """Removing Whisper's loops can also remove speech that really was repeated: say where, never silently."""
+        if dropped:
+            res.warnings.append("Repeated identical lines were removed at %s (%r). Check these moments."
+                                % (", ".join(clock(t) for t, _ in dropped[:5]), dropped[0][1].strip()))
 
     @staticmethod
     def _range(o, info):

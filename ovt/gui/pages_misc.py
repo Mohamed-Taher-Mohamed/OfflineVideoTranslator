@@ -2,7 +2,9 @@ import socket
 import shutil
 from pathlib import Path
 
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QComboBox, QMessageBox, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
 from .. import netguard
 from ..errors import OfflineViolation
@@ -26,20 +28,74 @@ class LogsPage(QWidget):
         row = QHBoxLayout()
         self.b_ref, self.b_exp, self.b_clr = QPushButton(t("l_refresh")), QPushButton(t("l_export")), QPushButton(t("l_clear"))
         self.b_diag = QPushButton(t("l_diag"))
-        for b in (self.b_diag, self.b_ref, self.b_exp, self.b_clr):
+        self.b_report = QPushButton(t("l_report")); self.b_report.setObjectName("primary")
+        self.b_open_rep = QPushButton(t("l_open_report")); self.b_open_rep.setEnabled(False)
+        self.cb_log = QComboBox(); self.cb_log.addItem(t("l_errors_log"), "errors.log"); self.cb_log.addItem(t("l_debug_log"), "debug.log")
+        self.report_path, self._rep_thread, self._rep_stage = None, None, [""]
+        for b in (self.b_report, self.b_open_rep, self.b_diag, self.b_ref, self.b_exp, self.b_clr):
             row.addWidget(b)
+        row.addWidget(self.cb_log)
         row.addStretch(1)
         lay.addLayout(row)
         self.view = QPlainTextEdit(); self.view.setReadOnly(True)
         lay.addWidget(self.view, 1)
         self.b_ref.clicked.connect(self.refresh)
         self.b_diag.clicked.connect(self.run_diag)
+        self.b_report.clicked.connect(lambda: self.make_report(None))
+        self.b_open_rep.clicked.connect(self.open_report_folder)
+        self.cb_log.currentIndexChanged.connect(self.switch_log)
+        self._rep_timer = QTimer(self); self._rep_timer.setInterval(700); self._rep_timer.timeout.connect(self._rep_tick)
         self.b_exp.clicked.connect(self.export)
         self.b_clr.clicked.connect(self.clear)
         self.refresh()
 
     def refresh(self):
         self.view.setPlainText(read_tail(self.file) or self.ctx.t("l_empty"))
+
+    def switch_log(self):
+        self.file = self.ctx.paths.logs / self.cb_log.currentData()
+        self.refresh()
+
+    def make_report(self, allow_net=None):
+        """The full diagnostic report (zip). Asks before any internet test: the program never goes online without approval."""
+        from ..report import build_report
+        from .workers import FuncThread
+        if self._rep_thread is not None:
+            return
+        if allow_net is None:                                   # the button: ask first
+            a = QMessageBox.question(self, self.ctx.t("l_report"), self.ctx.t("l_report_net"), QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+            if a == QMessageBox.Cancel:
+                return
+            allow_net = (a == QMessageBox.Yes)
+        self.b_report.setEnabled(False)
+        self._rep_stage[0] = ""
+        paths, settings, stage = self.ctx.paths, self.ctx.settings, self._rep_stage
+
+        def work():
+            return str(build_report(paths, settings, allow_net=bool(allow_net), deep=True, progress=lambda n: stage.__setitem__(0, n)))
+        self._rep_thread = FuncThread(work)
+        self._rep_thread.ok.connect(self._rep_done)
+        self._rep_thread.err.connect(self._rep_err)
+        self._rep_timer.start()
+        self._rep_thread.start()
+
+    def _rep_tick(self):
+        self.view.setPlainText(self.ctx.t("l_report_working") + "\n\n" + (self._rep_stage[0] or "…"))
+
+    def _rep_done(self, path):
+        self._rep_timer.stop(); self._rep_thread = None
+        self.report_path = path
+        self.b_report.setEnabled(True); self.b_open_rep.setEnabled(True)
+        self.view.setPlainText(self.ctx.t("l_report_done") % path)
+
+    def _rep_err(self, code, msg):
+        self._rep_timer.stop(); self._rep_thread = None
+        self.b_report.setEnabled(True)
+        self.view.setPlainText("[%s] %s" % (code, msg))
+
+    def open_report_folder(self):
+        if self.report_path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.report_path).parent)))
 
     def run_diag(self):
         from ..diagnostics import format_report, run_diagnostics

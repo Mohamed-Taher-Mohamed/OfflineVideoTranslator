@@ -120,12 +120,16 @@ def main(argv=None) -> int:
     s.add_argument("file"); s.add_argument("--spk-model", required=True); s.add_argument("--speakers", type=int, default=0)
     s.add_argument("--threshold", type=float, default=0.8)
     sp.add_parser("tts-voices", help="list the installed Arabic voices")
+    rp = sp.add_parser("report", help="FULL diagnostic report (zip) of everything: machine, libraries, ffmpeg, models, network, logs")
+    rp.add_argument("--net", action="store_true", help="also test the internet / every download address (needs your OK: this flag)")
+    rp.add_argument("--quick", action="store_true", help="skip loading every model and the real mini job")
+    rp.add_argument("--out", default="", help="folder for the zip (default: <program folder>/diagnostics)")
     s = sp.add_parser("dub", help="Arabic dubbing from a finished project (*.ovtproject.json)")
     s.add_argument("project"); s.add_argument("--video", default=""); s.add_argument("--out-dir", default="")
     s.add_argument("--cast", default="", help="speaker=voice pairs, e.g. 0=nabra-ar:base,1=nabra-ar:deep (default: automatic)")
     s.add_argument("--mode", choices=["replace", "under", "duck", "background"], default="duck",
                    help="original soundtrack: replace=none, under=lowered, duck=lowered while the dub speaks, background=dialogue REMOVED (needs a separation model)")
-    s.add_argument("--original-db", type=float, default=-18.0)
+    s.add_argument("--original-db", type=float, default=None, help="default: 0 for background mode, -18 otherwise")
     s.add_argument("--only-original-track", action="store_true", help="the new video keeps only the Arabic audio")
     s.add_argument("--audio-only", action="store_true", help="write the WAV files but not a new video")
     s.add_argument("--stems", action="store_true", help="also write one WAV per speaker")
@@ -137,7 +141,8 @@ def main(argv=None) -> int:
 
     paths = _p(a)
     settings = Settings.load(paths)
-    from . import gpu
+    from . import debuglog, gpu
+    debuglog.setup(paths); debuglog.install_hooks()
     gpu.activate(paths)                              # make a previously downloaded GPU pack loadable (no-op otherwise)
     allow_net = a.allow_network and a.cmd == "models" and getattr(a, "mcmd", "") in ("download", "download-tts", "download-sep", "download-lip")
     if settings.offline_mode and not allow_net:
@@ -189,6 +194,15 @@ def main(argv=None) -> int:
             ff.extract_wav(a.file, 0, 0, max(ff.probe(a.file).duration, 1.0), wav)
             turns = SherpaDiarizer(d / "segmentation.onnx", d / "embedding.onnx", a.speakers, a.threshold).diarize(wav)
             print(json.dumps({"speakers": len({t.speaker for t in turns}), "turns": [t.to_dict() for t in turns]}, indent=1))
+        elif a.cmd == "report":
+            from . import report as _rep
+            z = _rep.build_report(paths, settings, allow_net=a.net, deep=not a.quick, out_dir=a.out or None,
+                                  progress=lambda n: print("  checking:", n, flush=True))
+            import zipfile as _zf
+            txt = _zf.ZipFile(z).read("REPORT.txt").decode("utf-8", "replace")
+            i = txt.index("WHAT TO LOOK AT FIRST")
+            print(txt[i:i + 2500].split("\n\n[", 1)[0])
+            print("\nREPORT FILE:", z)
         elif a.cmd == "tts-voices":
             from .dubbing.engines.sherpa_tts import SherpaTTSEngine
             vs = SherpaTTSEngine(ModelManager(paths)).voices()

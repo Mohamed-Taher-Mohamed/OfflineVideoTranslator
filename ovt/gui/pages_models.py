@@ -1,11 +1,12 @@
-from PySide6.QtWidgets import (QMenu, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import (QMenu, QFileDialog, QProgressBar, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget, QAbstractItemView)
 
 from .. import downloader, netguard
 from .i18n import LANG_NAMES
 from ..errors import OVTError
 from ..models import ASR_CATALOG
-from .workers import FuncThread
+from .workers import DownloadThread, FuncThread
 
 
 class ModelsPage(QWidget):
@@ -22,6 +23,9 @@ class ModelsPage(QWidget):
         for k in ("m_import_asr", "m_import_mt_file", "m_import_mt_dir", "m_import_tts", "m_import_sep", "m_import_lip", "m_verify", "m_delete", "m_set_default", "m_download"):
             self.b[k] = QPushButton(t(k))
             row.addWidget(self.b[k])
+        b_setup = QPushButton(t("setup_open"))
+        b_setup.clicked.connect(lambda: QTimer.singleShot(0, self.window().open_setup))
+        row.addWidget(b_setup)
         row.addStretch(1)
         lay.addLayout(row)
         self.table = QTableWidget(0, 8)
@@ -36,6 +40,8 @@ class ModelsPage(QWidget):
         self.status.setObjectName("hint")
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
+        self.dl_bar = QProgressBar(); self.dl_bar.setVisible(False)
+        lay.addWidget(self.dl_bar)
         self.b["m_import_asr"].clicked.connect(self.import_asr)
         self.b["m_import_tts"].clicked.connect(lambda: self.import_pack("tts"))
         self.b["m_import_sep"].clicked.connect(lambda: self.import_pack("sep"))
@@ -162,6 +168,16 @@ class ModelsPage(QWidget):
             s.save(self.ctx.paths)
             self.refresh()
 
+    def run_download(self, fn, on_ok):
+        if self.job:
+            return
+        self.status.setText(self.ctx.t("m_working"))
+        self.job = DownloadThread(fn)
+        self.job.watch(self.dl_bar)
+        self.job.ok.connect(lambda r: (setattr(self, "job", None), on_ok(r)))
+        self.job.err.connect(self.on_err)
+        self.job.start()
+
     # ---- explicit, user-approved downloads ----
     def confirm_online(self, what: str) -> bool:
         return QMessageBox.question(self, self.ctx.t("m_download"), self.ctx.t("m_dl_confirm") % what) == QMessageBox.Yes
@@ -193,7 +209,7 @@ class ModelsPage(QWidget):
             if not s.asr_model_id:
                 s.asr_model_id = m["id"]; s.save(self.ctx.paths)
             self.status.setText(self.ctx.t("m_dl_done") + ": " + m["id"]); self.refresh()
-        self.run_bg(lambda: self.ctx.models.download_asr(key, allow_network=True), ok)
+        self.run_download(lambda p, c: self.ctx.models.download_asr(key, allow_network=True, progress=p, cancel=c), ok)
 
     def download_spk(self, key):
         if self.job or not self.confirm_online("%s (~%d MB)" % (key, downloader.SPK_EMBEDDINGS[key]["approx_mb"] + 7)):
@@ -206,7 +222,8 @@ class ModelsPage(QWidget):
             s.detect_speakers = True                              # the user asked for it: turn the feature on
             s.save(self.ctx.paths)
             self.status.setText(self.ctx.t("m_dl_done") + ": " + m["id"]); self.refresh()
-        self.run_bg(lambda: downloader.download_speaker_package(self.ctx.paths, self.ctx.models, key), ok)
+        self.run_download(lambda p, c: downloader.download_speaker_package(self.ctx.paths, self.ctx.models, key,
+                                                                           progress=p, cancel=c), ok)
 
     def download_tts(self, key):
         info = downloader.TTS_CATALOG[key]
@@ -215,7 +232,8 @@ class ModelsPage(QWidget):
 
         def ok(m):
             self.status.setText(self.ctx.t("m_dl_done") + ": " + m["id"]); self.refresh()
-        self.run_bg(lambda: downloader.download_tts_voice(self.ctx.paths, self.ctx.models, key), ok)
+        self.run_download(lambda p, c: downloader.download_tts_voice(self.ctx.paths, self.ctx.models, key,
+                                                                     progress=p, cancel=c), ok)
 
     def download_mt(self, lang):
         if self.job:
@@ -241,15 +259,6 @@ class ModelsPage(QWidget):
             self.status.setText(""); return
         paths, mm = self.ctx.paths, self.ctx.models
 
-        def work():
-            def prog(a, b):
-                self.job.tick.emit("%s: %.0f%%" % (names, 100.0 * a / b if b else 0))
-            return downloader.download_argos(paths, mm, lang, "ar", index=idx, progress=prog)
-
         def ok(got):
             self.status.setText(self.ctx.t("m_dl_done") if got else self.ctx.t("m_dl_nothing")); self.refresh()
-        self.job = FuncThread(work)
-        self.job.tick.connect(self.status.setText)
-        self.job.ok.connect(lambda r: (setattr(self, "job", None), ok(r)))
-        self.job.err.connect(self.on_err)
-        self.job.start()
+        self.run_download(lambda p, c: downloader.download_argos(paths, mm, lang, "ar", index=idx, progress=p, cancel=c), ok)

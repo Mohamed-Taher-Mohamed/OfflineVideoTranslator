@@ -1,7 +1,7 @@
 import sys
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import netguard
 from .context import Ctx
@@ -65,8 +65,13 @@ class MainWindow(QMainWindow):
         self.update_banner()
 
     def on_nav(self, row):
+        from .. import debuglog
+        debuglog.get("gui").info("page -> %s", NAV[row][0] if 0 <= row < len(NAV) else row)
+        self.flush_edits()
         self.stack.setCurrentIndex(row)
         key = NAV[row][0]
+        if key in ("nav_editor", "nav_dubbing"):
+            self.pages[key].reload_if_changed()
         if key == "nav_settings":
             self.pages[key].fill_models()
         elif key == "nav_privacy" or key == "nav_logs":
@@ -88,6 +93,23 @@ class MainWindow(QMainWindow):
         self.pages["nav_preview"].open_preview(video, subs)
         self.nav.setCurrentRow([k for k, _ in NAV].index("nav_preview"))
 
+    def open_setup(self):
+        from .setup_dialog import SetupDialog
+        dlg = SetupDialog(self.ctx, self)
+        dlg.exec()
+        busy = self.pages["nav_home"].thread is not None or self.pages["nav_dubbing"].thread is not None
+        # rebuild so the pages see the new components; never while a job runs or over unsaved work
+        if dlg.installed_something and not busy and self.pages["nav_editor"].confirm_discard() and self.flush_edits():
+            self.build()
+
+    def flush_edits(self) -> bool:
+        ok = True
+        for key in ("nav_editor", "nav_dubbing"):
+            page = self.pages.get(key)
+            if page is not None:
+                ok = page.flush() and ok
+        return ok
+
     def open_dubbing(self, path):
         self.pages["nav_dubbing"].load(path)
         self.nav.setCurrentRow([k for k, _ in NAV].index("nav_dubbing"))
@@ -99,13 +121,21 @@ class MainWindow(QMainWindow):
     def on_settings_applied(self, rebuild):
         if rebuild:
             busy = self.pages["nav_home"].thread is not None
-            if not busy:
+            editor = self.pages["nav_editor"]
+            if not busy and editor.confirm_discard() and self.flush_edits():    # rebuilding drops the loaded pages
                 self.build()
                 self.nav.setCurrentRow([k for k, _ in NAV].index("nav_settings"))
                 return
         self.update_banner()
 
     def closeEvent(self, e):
+        if not self.pages["nav_editor"].confirm_discard():
+            e.ignore()
+            return
+        if not self.pages["nav_dubbing"].flush() and QMessageBox.question(
+                self, self.ctx.t("e_unsaved_title"), self.ctx.t("e_unsaved")) != QMessageBox.Yes:
+            e.ignore()
+            return
         pv = self.pages.get("nav_preview")
         if pv is not None and getattr(pv, "player", None) is not None:
             pv.player.stop()

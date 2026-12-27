@@ -69,9 +69,11 @@ def _ensure_background(paths, ff, video: Path, audio_index: int, work: Path, dev
 
 
 def run_dub(paths, project, engine=None, cast: Optional[Dict[str, VoiceSetting]] = None, mode: str = "duck",
-            original_db: float = -18.0, out_dir=None, keep_original: bool = True, video=None, export_video: bool = True,
+            original_db: Optional[float] = None, out_dir=None, keep_original: bool = True, video=None, export_video: bool = True,
             progress: Optional[Callable] = None, cancel: Optional[threading.Event] = None, regenerate=None,
             stems: bool = False, device: str = "cpu", lipsync: bool = False) -> dict:
+    if original_db is None:            # separated music/effects stay at full level; the original soundtrack is lowered
+        original_db = 0.0 if mode == "background" else -18.0
     proj = load_project(project) if not isinstance(project, dict) else project
     project_path = Path(project) if not isinstance(project, dict) else None
     video = Path(video or proj.get("source_path", ""))

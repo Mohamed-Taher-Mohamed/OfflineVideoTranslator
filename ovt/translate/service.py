@@ -5,6 +5,7 @@
 3. Each unit's translation is re-split over its original cues (timing stays original).
 4. Output is sanity-checked; problems become warnings, never silent fake translations.
 """
+import hashlib
 import re
 from typing import Callable, Dict, List, Optional
 
@@ -25,6 +26,14 @@ def collapse_loops(text: str):
     new = _WORD_LOOP.sub(r"\1", text)
     new = _CHAR_LOOP.sub(r"\1", new)
     return new, new != text
+
+
+def source_repeats(text: str) -> bool:
+    """True when the SOURCE itself repeats (case/punctuation ignored), so a repeated translation is faithful."""
+    if _CHAR_LOOP.search(text):
+        return True
+    words = re.findall(r"\w+", text.lower())
+    return any(len(set(words[i:i + 3])) == 1 for i in range(len(words) - 2))
 
 
 def build_units(cues: List[Cue], context_merge: bool = True, max_gap: float = 0.3,
@@ -68,26 +77,37 @@ def split_over_cues(translated: str, weights: List[int]) -> List[str]:
     return out
 
 
+def _source_of(cues, idxs) -> str:
+    return " ".join(cues[i].source_text.replace("\n", " ").strip() for i in idxs)
+
+
+def _key(position, text: str) -> str:
+    """Resume-cache key. Includes the source text: an edited subtitle file or a different cue grouping must never
+    receive the translation of the old sentence that happened to be at the same position."""
+    return "%s:%s" % (position, hashlib.sha1(text.encode("utf-8")).hexdigest()[:16])
+
+
 def translate_cues(translator, cues: List[Cue], src: str, tgt: str, glossary: Optional[Glossary] = None,
                    context_merge: bool = True, batch_size: int = 16,
                    cache: Optional[Dict[str, str]] = None,
                    on_batch: Optional[Callable[[Dict[str, str], int, int], None]] = None,
                    on_unit: Optional[Callable[[str, str], None]] = None,
                    check_cancel: Callable[[], None] = lambda: None) -> List[str]:
-    """Fills cue.text for every cue; returns warnings. `cache` maps unit-index -> translated unit."""
+    """Fills cue.text for every cue; returns warnings. `cache` maps position+source-hash -> translated text."""
     glossary = glossary or Glossary()
     cache = cache if cache is not None else {}
     warnings: List[str] = []
     units = build_units(cues, context_merge)
     tables: Dict[int, dict] = {}
-    todo = [u for u in range(len(units)) if str(u) not in cache]
+    keys = [_key(u, _source_of(cues, units[u])) for u in range(len(units))]
+    todo = [u for u in range(len(units)) if keys[u] not in cache]
 
     for b in range(0, len(todo), batch_size):
         check_cancel()
         idxs = todo[b:b + batch_size]
         protected = []
         for u in idxs:
-            text = " ".join(cues[i].source_text.replace("\n", " ").strip() for i in units[u])
+            text = _source_of(cues, units[u])
             ptxt, table = glossary.protect(text)
             tables[u] = table
             protected.append(ptxt)
@@ -96,9 +116,9 @@ def translate_cues(translator, cues: List[Cue], src: str, tgt: str, glossary: Op
             raise RuntimeError("translator returned %d results for %d inputs" % (len(out), len(protected)))
         for u, o in zip(idxs, out):
             restored, lost = Glossary.restore(o or "", tables[u])
-            cache[str(u)] = restored
+            cache[keys[u]] = restored
             if on_unit:
-                on_unit(" ".join(cues[i].source_text.replace("\n", " ").strip() for i in units[u]), restored)
+                on_unit(_source_of(cues, units[u]), restored)
             if lost:
                 warnings.append("cue %d: glossary term lost by the engine: %s" % (units[u][0] + 1, ", ".join(lost)))
         if on_batch:
@@ -106,7 +126,23 @@ def translate_cues(translator, cues: List[Cue], src: str, tgt: str, glossary: Op
 
     for u, idxs in enumerate(units):
         # glossary terms of cached units (resumed run) are already restored in the cache
-        pieces = split_over_cues(cache[str(u)], [max(1, len(cues[i].source_text)) for i in idxs])
+        whole = cache[keys[u]]
+        if len(idxs) > 1 and whole.strip() and len(whole.split()) < len(idxs):
+            # too few words to cover every cue: a split would leave untranslated source text on screen
+            check_cancel()
+            alone = []
+            for i in idxs:
+                k = _key("c%d" % i, cues[i].source_text)
+                if k not in cache:
+                    ptxt, table = glossary.protect(_source_of(cues, [i]))
+                    out = translator.translate([ptxt], src, tgt)
+                    cache[k], lost = Glossary.restore((out[0] if out else "") or "", table)
+                    if lost:
+                        warnings.append("cue %d: glossary term lost by the engine: %s" % (i + 1, ", ".join(lost)))
+                alone.append(cache[k].strip())
+            pieces = alone
+        else:
+            pieces = split_over_cues(whole, [max(1, len(cues[i].source_text)) for i in idxs])
         for i, piece in zip(idxs, pieces):
             cue = cues[i]
             src_has_letters = bool(_LETTER.search(cue.source_text))
@@ -115,7 +151,10 @@ def translate_cues(translator, cues: List[Cue], src: str, tgt: str, glossary: Op
                 piece = cue.source_text
             elif tgt == "ar" and src != "ar" and src_has_letters and len(cue.source_text) > 12 and not _ARABIC.search(piece):
                 warnings.append("cue %d: output has no Arabic letters (possibly untranslated)" % (i + 1))
-            piece, looped = collapse_loops(piece)
+            if source_repeats(cue.source_text):
+                looped = False                          # the speaker really repeats it ("no no no no"): keep it
+            else:
+                piece, looped = collapse_loops(piece)
             if looped:
                 warnings.append("cue %d: repetition loop in the engine output was shortened; check this line" % (i + 1))
             cue.text = piece.strip()

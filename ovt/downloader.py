@@ -9,12 +9,14 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from . import netguard
+from . import debuglog, netguard
 from .errors import CancelledError, ModelIntegrityError, OVTError
 from .models import sha256_file
+from .pinned_hashes import PINNED_SHA256
 
 ARGOS_INDEX_URL = "https://raw.githubusercontent.com/argosopentech/argospm-index/main/index.json"
 UA = {"User-Agent": "OfflineVideoTranslator/0.1"}
+_log = debuglog.get("download")
 
 
 def _open(url, start=0, timeout=30):
@@ -26,18 +28,23 @@ def download_file(url: str, dest, expected_sha256: Optional[str] = None,
                   progress: Optional[Callable[[int, int], None]] = None,
                   cancel: Optional[threading.Event] = None, chunk: int = 1 << 20) -> Path:
     dest = Path(dest)
+    expected_sha256 = expected_sha256 or PINNED_SHA256.get(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     have = part.stat().st_size if part.exists() else 0
+    _log.info("GET %s -> %s (resume from %d bytes, offline-guard=%s)", url, dest, have, netguard.is_offline())
     try:
         resp = _open(url, have)
+        _log.info("  HTTP %s final-url=%s length=%s type=%s", resp.status, resp.geturl(), resp.headers.get("Content-Length"), resp.headers.get("Content-Type"))
     except urllib.error.HTTPError as e:
+        _log.error("  HTTP error %s for %s (final %s)", e.code, url, getattr(e, "url", ""))
         if e.code == 416 and have:                        # nothing left to fetch: .part already complete
             resp = None
         else:
             raise OVTError("Download failed (HTTP %d) for %s" % (e.code, url)) from e
     except OSError as e:
-        raise OVTError("Download failed (%s). Check the connection and run it again: a partial download is resumed." % e) from e
+        debuglog.failure("download", e)
+        raise OVTError("Download failed (%s: %s). Check the connection and run it again: a partial download is resumed." % (type(e).__name__, e)) from e
     total = have
     if resp is not None:
         with resp:
@@ -68,6 +75,7 @@ def download_file(url: str, dest, expected_sha256: Optional[str] = None,
         part.unlink(missing_ok=True)
         raise ModelIntegrityError("Checksum mismatch after download; the partial file was removed.")
     part.replace(dest)
+    _log.info("  saved %s (%d bytes)", dest, dest.stat().st_size)
     return dest
 
 
@@ -320,5 +328,46 @@ def download_lip_model(paths, models, key: str = "wav2lip-gan", progress=None, c
             f = download_file("https://huggingface.co/%s/resolve/main/%s" % (info["repo"], info["file"]), tmp / "model.onnx",
                               expected_sha256=sha, progress=progress, cancel=cancel)
         return models.import_model("lip", f, key, name=key, license=info["license"], source="huggingface.co/" + info["repo"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---- Whisper (faster-whisper) models from Hugging Face, with the program's own downloader ----
+ASR_FILE_PATTERNS = ("config.json", "preprocessor_config.json", "model.bin", "tokenizer.json")      # + vocabulary.*
+
+
+def plan_asr_download(listing: dict) -> list:
+    """[(file name, size, sha256 or None)] of the files a faster-whisper model needs, from the repo listing."""
+    out = []
+    for f in listing.get("siblings", []):
+        n = f["rfilename"]
+        if n in ASR_FILE_PATTERNS or (n.startswith("vocabulary.") and "/" not in n):
+            out.append((n, int(f.get("size") or (f.get("lfs") or {}).get("size") or 0), (f.get("lfs") or {}).get("sha256")))
+    names = {o[0] for o in out}
+    if "model.bin" not in names or "config.json" not in names:
+        raise OVTError("The model repository does not have the expected files (model.bin / config.json). Its layout may have changed.")
+    return out
+
+
+def download_asr_model(paths, models, key: str, progress=None, cancel=None) -> dict:
+    import shutil
+    from .fsutil import ensure_free_space
+    from .models import ASR_CATALOG
+    info = ASR_CATALOG[key]
+    repo = info["repo"]
+    tmp = paths.temp / ("dl-" + key)
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    try:
+        with netguard.temporarily_online("download " + repo):
+            plan = plan_asr_download(_hf_json("https://huggingface.co/api/models/%s?blobs=true" % repo))
+            total = sum(p[1] for p in plan)
+            ensure_free_space(tmp, int(total * 2.2) + 100 * 2**20, "the speech model")
+            done = 0
+            for name, size, sha in plan:
+                download_file("https://huggingface.co/%s/resolve/main/%s" % (repo, name), tmp / name, expected_sha256=sha,
+                              progress=(lambda d, t, base=done: progress(base + d, total)) if progress else None, cancel=cancel)
+                done += size
+        return models.import_model("asr", tmp, key, name=key, license=info["license"], source="https://huggingface.co/" + repo)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

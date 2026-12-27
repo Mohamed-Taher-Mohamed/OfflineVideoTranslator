@@ -37,7 +37,7 @@ class ASRBackend(ABC):
         pass
 
 
-def dedupe_repeats(segments: List[Segment], max_repeat: int = 2) -> List[Segment]:
+def dedupe_repeats(segments: List[Segment], max_repeat: int = 2, dropped: Optional[list] = None) -> List[Segment]:
     """Whisper can loop on one phrase. Keep at most `max_repeat` identical consecutive segments."""
     out, run, last = [], 0, None
     for s in segments:
@@ -48,4 +48,6 @@ def dedupe_repeats(segments: List[Segment], max_repeat: int = 2) -> List[Segment
             run, last = 1, key
         if run <= max_repeat:
             out.append(s)
+        elif dropped is not None:
+            dropped.append([s.start, s.text])
     return out

@@ -8,6 +8,7 @@ Why: classic NMT (Argos) translates sentence by sentence and tends to be literal
 lines, resolves pronouns/cut-off sentences, adapts idioms and keeps the register of the speaker.
 STATUS: protocol/prompt/parsing/retry logic is tested against a real local HTTP server that imitates the API;
 translation QUALITY depends on the model you run and has not been measured here."""
+import ipaddress
 import json
 import re
 import urllib.error
@@ -37,7 +38,12 @@ PRESETS = {
 
 def is_loopback_url(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
-    return host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback      # "127.evil.example" is a domain name, not this computer
+    except ValueError:
+        return False
 
 
 def engine_tag(settings) -> str:
@@ -111,7 +117,10 @@ class LLMTranslator(Translator):
             if not self.loopback else _Null()
         try:
             with ctx:
-                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                # a server on this PC must never be reached through a system / VPN proxy
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({})).open if self.loopback \
+                    else urllib.request.urlopen
+                with opener(req, timeout=self.timeout) as r:
                     return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:300]

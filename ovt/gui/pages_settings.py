@@ -1,5 +1,5 @@
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import (QDialog, QTableWidget, QTableWidgetItem, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QDialog, QProgressBar, QTableWidget, QTableWidgetItem, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from .. import netguard
@@ -201,6 +201,7 @@ class SettingsPage(QWidget):
             gr.addWidget(b)
         gr.addStretch(1)
         gl.addWidget(self.lbl_gpu); gl.addLayout(gr); gl.addWidget(self.lbl_gpu_prog)
+        self.gpu_bar = QProgressBar(); self.gpu_bar.setVisible(False); gl.addWidget(self.gpu_bar)
         lay.addWidget(g)
         self._gpu_thread, self._gpu_prog = None, [0, 0]
         self._gpu_timer = QTimer(self); self._gpu_timer.setInterval(500); self._gpu_timer.timeout.connect(self._gpu_tick)
@@ -329,14 +330,18 @@ class SettingsPage(QWidget):
 
     def _gpu_tick(self):
         d, t = self._gpu_prog
+        self.gpu_bar.setVisible(True)
+        self.gpu_bar.setRange(0, 1000 if t else 0)
+        if t:
+            self.gpu_bar.setValue(int(1000 * d / t))
         self.lbl_gpu_prog.setText(self.ctx.t("gpu_downloading") + (" %d / %d MB" % (d // 2**20, t // 2**20) if t else ""))
 
     def _gpu_done(self, _st):
-        self._gpu_timer.stop(); self._gpu_thread = None
+        self._gpu_timer.stop(); self._gpu_thread = None; self.gpu_bar.setVisible(False)
         self.lbl_gpu_prog.setText(self.ctx.t("gpu_done")); self.gpu_refresh()
 
     def _gpu_err(self, code, msg):
-        self._gpu_timer.stop(); self._gpu_thread = None
+        self._gpu_timer.stop(); self._gpu_thread = None; self.gpu_bar.setVisible(False)
         self.lbl_gpu_prog.setText("[%s] %s" % (code, msg)); self.gpu_refresh()
 
     def gpu_remove(self):

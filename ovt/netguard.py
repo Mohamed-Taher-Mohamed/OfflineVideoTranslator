@@ -40,8 +40,17 @@ def _is_local(host) -> bool:
         return False
 
 
+def _dbg(line: str):
+    try:
+        import logging
+        logging.getLogger("ovt.network").info(line)
+    except Exception:
+        pass
+
+
 def _record(kind, target):
     line = "%s BLOCKED %s %r" % (datetime.datetime.now().isoformat(timespec="seconds"), kind, target)
+    _dbg(line)
     with _lock:
         _state["attempts"].append(line)
         if _state["log"]:
@@ -150,6 +159,7 @@ class temporarily_online:
 
 
 def _log_event(line: str):
+    _dbg(line)
     stamp = datetime.datetime.now().isoformat(timespec="seconds")
     with _lock:
         _state["attempts"].append("%s %s" % (stamp, line))

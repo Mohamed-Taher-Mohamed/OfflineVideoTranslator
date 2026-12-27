@@ -2,15 +2,16 @@ import json
 from pathlib import Path
 from typing import List
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 import re
+import shutil
 
 from PySide6.QtWidgets import (QStyledItemDelegate, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import subtitles as sub
 from ..errors import OVTError
-from ..fsutil import atomic_write_text
+from ..fsutil import atomic_write_json, atomic_write_text
 
 
 _AR = re.compile(r"[\u0600-\u06ff]")
@@ -35,6 +36,11 @@ class EditorPage(QWidget):
         self.ctx = ctx
         self.cues: List[sub.Cue] = []
         self.path = ""
+        self.project = None          # the loaded *.ovtproject.json (None for a plain subtitle file)
+        self.dirty = False
+        self._stamp = None
+        self._autosave = QTimer(self); self._autosave.setSingleShot(True); self._autosave.setInterval(800)
+        self._autosave.timeout.connect(self.flush)
         t = ctx.t
         lay = QVBoxLayout(self)
         row = QHBoxLayout()
@@ -73,18 +79,70 @@ class EditorPage(QWidget):
             self.load(f)
 
     def load(self, path):
+        if not self.confirm_discard():
+            return
         p = Path(path)
-        if p.name.endswith(".ovtproject.json"):
-            d = json.loads(p.read_text(encoding="utf-8"))
-            self.cues = [sub.Cue.from_dict(c) for c in d["cues"]]
-            self.path = str(p)
-        else:
-            self.cues = sub.load_subtitles(p)
-            for c in self.cues:
-                c.source_text = ""
-            self.path = str(p)
+        try:
+            if p.name.endswith(".ovtproject.json"):
+                d = json.loads(p.read_text(encoding="utf-8"))
+                cues = [sub.Cue.from_dict(c) for c in d["cues"]]
+                for c, raw in zip(cues, d["cues"]):
+                    c.raw = raw                  # keeps the dubbing choices of this sentence when saving
+                project = d
+            else:
+                cues, project = sub.load_subtitles(p), None
+                for c in cues:
+                    c.source_text = ""
+        except (OSError, ValueError, KeyError, TypeError, OVTError) as e:
+            self.lbl.setText("%s: %s" % (p.name, e))
+            return
+        self.cues, self.project, self.path, self.dirty = cues, project, str(p), False
+        self._stamp = self._mtime()
         self.lbl.setText(self.path)
         self.render()
+
+    # ---- project persistence ----
+    def _mtime(self):
+        try:
+            return Path(self.path).stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def mark_dirty(self):
+        self.dirty = True
+        if self.project is not None:
+            self._autosave.start()
+
+    def flush(self) -> bool:
+        """Write pending edits into the project file (atomic). The first change keeps a copy of the original."""
+        self._autosave.stop()
+        if not self.dirty or self.project is None:
+            return True
+        p = Path(self.path)
+        try:
+            backup = p.with_name(p.name + ".bak")
+            if p.is_file() and not backup.exists():
+                shutil.copy2(p, backup)
+            self.project["cues"] = [dict(getattr(c, "raw", {}), **c.to_dict()) for c in self.cues]
+            atomic_write_json(p, self.project)
+        except (OSError, OVTError) as e:
+            self.lbl.setText(str(e))             # stays dirty: the next edit or page change tries again
+            return False
+        self.dirty, self._stamp = False, self._mtime()
+        return True
+
+    def reload_if_changed(self):
+        """Another page (dubbing) saved the same project: show its version, never overwrite it with an old one."""
+        if self.project is not None and not self.dirty and self._mtime() != self._stamp:
+            self.load(self.path)
+
+    def confirm_discard(self) -> bool:
+        """True when it is safe to drop what is loaded. Projects are saved; a plain subtitle file asks first."""
+        if not self.dirty:
+            return True
+        if self.project is not None and self.flush():
+            return True
+        return QMessageBox.question(self, self.ctx.t("e_unsaved_title"), self.ctx.t("e_unsaved")) == QMessageBox.Yes
 
     def render(self):
         self._loading = True
@@ -115,15 +173,19 @@ class EditorPage(QWidget):
                 c.start = v
             else:
                 c.end = v
+            self.mark_dirty()
         elif k == 4:
             c.text = item.text()
+            self.mark_dirty()
 
     def shift(self, delta):
         sub.shift(self.cues, delta)
+        self.mark_dirty()
         self.render()
 
     def reset_timing(self):
         sub.reset_timing(self.cues)
+        self.mark_dirty()
         self.render()
 
     # ---- saving ----
@@ -139,6 +201,8 @@ class EditorPage(QWidget):
         if not f:
             return
         probs = self.save_srt(f)
+        if not probs and self.project is None:
+            self.dirty = False
         if probs:
             QMessageBox.warning(self, self.ctx.t("e_invalid"), "\n".join(probs[:8]))
         else:

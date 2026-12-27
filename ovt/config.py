@@ -9,6 +9,7 @@ from dataclasses import dataclass, asdict, fields
 from pathlib import Path
 
 from .fsutil import atomic_write_json, read_json
+from .secretstore import protect, reveal
 
 
 def app_home() -> Path:
@@ -80,10 +81,14 @@ class Settings:
     def load(cls, paths: Paths) -> "Settings":
         data = read_json(paths.settings / "settings.json", {}) or {}
         names = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in data.items() if k in names})
+        s = cls(**{k: v for k, v in data.items() if k in names})
+        s.llm_api_key = reveal(s.llm_api_key or "")
+        return s
 
     def save(self, paths: Paths) -> None:
-        atomic_write_json(paths.settings / "settings.json", asdict(self))
+        data = asdict(self)
+        data["llm_api_key"] = protect(self.llm_api_key)
+        atomic_write_json(paths.settings / "settings.json", data)
 
     @staticmethod
     def reset(paths: Paths) -> None:

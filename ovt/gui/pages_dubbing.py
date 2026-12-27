@@ -1,8 +1,9 @@
 """Dubbing page: pick a finished translation project, choose a voice per speaker, generate the Arabic dub, get a new video."""
 import os
+import shutil
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QScrollArea, QInputDialog, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -14,9 +15,10 @@ from ..dubbing.render import PERFORMANCE, VoiceSetting, auto_cast
 from ..errors import OVTError
 from ..fsutil import atomic_write_json
 from .timeline import KEEP, TimelineView
-from .workers import DubThread, FuncThread
+from .workers import DownloadThread, DubThread, FuncThread
 
 MAX_SHIFT = 30.0
+EAGER_ROWS = 150          # up to this many sentences every row gets its controls at once
 MODES = [("duck", "dub_mode_duck"), ("under", "dub_mode_under"), ("replace", "dub_mode_replace"), ("background", "dub_mode_background")]
 
 
@@ -28,7 +30,11 @@ class DubbingPage(QWidget):
         self.project_path = None
         self.thread = None
         self.dl = None
-        self.engine = default_engine(ctx.paths, ctx.models, ctx.ffmpeg_factory().ffmpeg,
+        try:
+            ffmpeg = ctx.ffmpeg_factory().ffmpeg
+        except OVTError:
+            ffmpeg = "ffmpeg"                 # not installed yet: the window must still open (see the setup dialog)
+        self.engine = default_engine(ctx.paths, ctx.models, ffmpeg,
                                      ctx.settings.device if ctx.settings.device in ("auto", "cpu", "cuda", "dml") else "auto")
         self.last_dir = None
         t = ctx.t
@@ -37,6 +43,8 @@ class DubbingPage(QWidget):
         lay.addWidget(h)
         self.voice_note = QLabel(); self.voice_note.setWordWrap(True); self.voice_note.setObjectName("hint")
         lay.addWidget(self.voice_note)
+        self.dl_bar = QProgressBar(); self.dl_bar.setVisible(False)
+        lay.addWidget(self.dl_bar)
         row = QHBoxLayout()
         self.b_open = QPushButton(t("dub_open_project")); self.b_dl = QPushButton(t("dub_dl_voice"))
         self.lbl_proj = QLabel(t("dub_no_project")); self.lbl_proj.setWordWrap(True)
@@ -107,9 +115,16 @@ class DubbingPage(QWidget):
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumHeight(150)
         lay.addWidget(self.bar); lay.addWidget(self.status); lay.addWidget(self.log)
         self.player = None
+        self._dirty, self._baseline, self._stamp = False, None, None
+        self._autosave = QTimer(self); self._autosave.setSingleShot(True); self._autosave.setInterval(800)
+        self._autosave.timeout.connect(self.flush)
         self.preview_wav = None
         self._filling = False
         self.cue_table.itemChanged.connect(self.on_cue_edited)
+        self._with_widgets = set()
+        bar = self.cue_table.verticalScrollBar()
+        bar.valueChanged.connect(self._show_visible_widgets)
+        bar.rangeChanged.connect(self._show_visible_widgets)
         self.b_listen.clicked.connect(self.listen_selected)
         self.b_regen.clicked.connect(self.regenerate_selected)
         self.b_save.clicked.connect(self.save_edits)
@@ -163,7 +178,9 @@ class DubbingPage(QWidget):
         if self.dl or QMessageBox.question(self, self.ctx.t("m_download"), self.ctx.t("m_dl_confirm") % ("%s (~%d MB)\n%s" % (key, info["approx_mb"], info["license"]))) != QMessageBox.Yes:
             return
         self.status.setText(self.ctx.t("m_working"))
-        self.dl = FuncThread(lambda: downloader.download_sep_model(self.ctx.paths, self.ctx.models, key))
+        self.dl = DownloadThread(lambda p, c: downloader.download_sep_model(self.ctx.paths, self.ctx.models, key,
+                                                                      progress=p, cancel=c))
+        self.dl.watch(self.dl_bar)
         self.dl.ok.connect(self._dl_ok)
         self.dl.err.connect(self._dl_err)
         self.dl.start()
@@ -173,7 +190,9 @@ class DubbingPage(QWidget):
         if self.dl or QMessageBox.question(self, self.ctx.t("m_download"), self.ctx.t("m_dl_confirm") % ("%s\n%s" % (key, info["license"]))) != QMessageBox.Yes:
             return
         self.status.setText(self.ctx.t("m_working"))
-        self.dl = FuncThread(lambda: downloader.download_lip_model(self.ctx.paths, self.ctx.models, key))
+        self.dl = DownloadThread(lambda p, c: downloader.download_lip_model(self.ctx.paths, self.ctx.models, key,
+                                                                      progress=p, cancel=c))
+        self.dl.watch(self.dl_bar)
         self.dl.ok.connect(self._dl_ok)
         self.dl.err.connect(self._dl_err)
         self.dl.start()
@@ -182,7 +201,9 @@ class DubbingPage(QWidget):
         if self.dl or QMessageBox.question(self, self.ctx.t("m_download"), self.ctx.t("dub_dl_chatterbox_confirm")) != QMessageBox.Yes:
             return
         self.status.setText(self.ctx.t("m_working"))
-        self.dl = FuncThread(lambda: downloader.download_chatterbox(self.ctx.paths, self.ctx.models, variant))
+        self.dl = DownloadThread(lambda p, c: downloader.download_chatterbox(self.ctx.paths, self.ctx.models, variant,
+                                                                      progress=p, cancel=c))
+        self.dl.watch(self.dl_bar)
         self.dl.ok.connect(self._dl_ok)
         self.dl.err.connect(self._dl_err)
         self.dl.start()
@@ -200,7 +221,12 @@ class DubbingPage(QWidget):
         name = re.sub(r"[^\w\-]", "_", Path(src).stem, flags=re.UNICODE).strip("_")[:40] or "voice"
         out_dir = self.ctx.paths.home / "voices"; out_dir.mkdir(parents=True, exist_ok=True)
         out = out_dir / (name + ".wav")
-        r = subprocess.run([self.ctx.ffmpeg_factory().ffmpeg, "-nostdin", "-v", "error", "-i", str(src), "-t", "20", "-ac", "1", "-ar", "24000", "-y", str(out)],
+        try:
+            ffmpeg = self.ctx.ffmpeg_factory().ffmpeg
+        except OVTError as e:
+            self.status.setText(str(e))
+            return
+        r = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-i", str(src), "-t", "20", "-ac", "1", "-ar", "24000", "-y", str(out)],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, **_NO_WINDOW)
         if r.returncode != 0:
             out.unlink(missing_ok=True)
@@ -235,7 +261,9 @@ class DubbingPage(QWidget):
         if QMessageBox.question(self, self.ctx.t("m_download"), self.ctx.t("m_dl_confirm") % ("%s (~%d MB)\n%s" % (key, info["approx_mb"], info["license"]))) != QMessageBox.Yes:
             return
         self.status.setText(self.ctx.t("m_working"))
-        self.dl = FuncThread(lambda: downloader.download_tts_voice(self.ctx.paths, self.ctx.models, key))
+        self.dl = DownloadThread(lambda p, c: downloader.download_tts_voice(self.ctx.paths, self.ctx.models, key,
+                                                                      progress=p, cancel=c))
+        self.dl.watch(self.dl_bar)
         self.dl.ok.connect(self._dl_ok)
         self.dl.err.connect(self._dl_err)
         self.dl.start()
@@ -258,6 +286,8 @@ class DubbingPage(QWidget):
             self.load(f)
 
     def load(self, path):
+        if not self.flush():
+            return
         try:
             self.project = load_project(path)
         except OVTError as e:
@@ -270,6 +300,7 @@ class DubbingPage(QWidget):
         self.fill_cues()
         self.fill_table()
         self.refresh()
+        self._dirty, self._baseline, self._stamp = False, self.collect_settings(), self._mtime()
         self.load_original_wave()
 
     def fill_cues(self):
@@ -283,25 +314,50 @@ class DubbingPage(QWidget):
                 if k in (0, 1):
                     it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 self.cue_table.setItem(r, k, it)
-            cb = QComboBox()
-            cb.addItem(self.ctx.t("dub_by_speaker"), "")
-            for v in self.voices:
-                cb.addItem(v.name, v.id)
-            cb.setCurrentIndex(max(cb.findData(self.project["cues"][r].get("dub_voice") or ""), 0))
-            cb.currentIndexChanged.connect(lambda _i, r=r, cb=cb: self.project["cues"][r].__setitem__("dub_voice", cb.currentData() or None))
-            sp = QDoubleSpinBox(); sp.setRange(0.0, 1.35); sp.setSingleStep(0.05); sp.setSpecialValueText(self.ctx.t("dub_auto"))
-            sp.setValue(float(self.project["cues"][r].get("dub_speed") or 0.0))
-            sp.valueChanged.connect(lambda v, r=r: self.project["cues"][r].__setitem__("dub_speed", (v if v >= 0.7 else None)))
-            self.cue_table.setCellWidget(r, 5, cb); self.cue_table.setCellWidget(r, 6, sp)
-            pf = QComboBox()
-            for key in PERFORMANCE:
-                pf.addItem(self.ctx.t("dub_perf_" + key), key)
-            pf.setCurrentIndex(max(pf.findData(self.project["cues"][r].get("dub_perf") or "neutral"), 0))
-            pf.currentIndexChanged.connect(lambda _i, r=r, pf=pf: self.project["cues"][r].__setitem__("dub_perf", None if pf.currentData() == "neutral" else pf.currentData()))
-            self.cue_table.setCellWidget(r, 7, pf)
+        self._with_widgets = set()
+        if len(cues) <= EAGER_ROWS:
+            for r in range(len(cues)):
+                self._ensure_row_widgets(r)
         self.cue_table.resizeColumnsToContents()
+        if len(cues) > EAGER_ROWS:              # widgets appear as rows are scrolled into view
+            for col, width in ((5, 190), (6, 90), (7, 130)):
+                self.cue_table.setColumnWidth(col, width)
+            self._show_visible_widgets()
         self._filling = False
         self.update_timeline()
+
+    def _show_visible_widgets(self, *_):
+        """Three controls per sentence for a whole film (thousands) froze the window for seconds: build what is seen."""
+        t = self.cue_table
+        n = t.rowCount()
+        if self.project is None or n <= EAGER_ROWS:
+            return
+        first = max(t.rowAt(0), 0)
+        last = t.rowAt(max(t.viewport().height() - 1, 0))
+        last = first + 40 if last < 0 else last
+        for r in range(max(first - 5, 0), min(last + 15, n)):
+            self._ensure_row_widgets(r)
+
+    def _ensure_row_widgets(self, r: int):
+        if r in self._with_widgets:
+            return
+        self._with_widgets.add(r)
+        cb = QComboBox()
+        cb.addItem(self.ctx.t("dub_by_speaker"), "")
+        for v in self.voices:
+            cb.addItem(v.name, v.id)
+        cb.setCurrentIndex(max(cb.findData(self.project["cues"][r].get("dub_voice") or ""), 0))
+        cb.currentIndexChanged.connect(lambda _i, r=r, cb=cb: self._set_cue(r, "dub_voice", cb.currentData() or None))
+        sp = QDoubleSpinBox(); sp.setRange(0.0, 1.35); sp.setSingleStep(0.05); sp.setSpecialValueText(self.ctx.t("dub_auto"))
+        sp.setValue(float(self.project["cues"][r].get("dub_speed") or 0.0))
+        sp.valueChanged.connect(lambda v, r=r: self._set_cue(r, "dub_speed", (v if v >= 0.7 else None)))
+        self.cue_table.setCellWidget(r, 5, cb); self.cue_table.setCellWidget(r, 6, sp)
+        pf = QComboBox()
+        for key in PERFORMANCE:
+            pf.addItem(self.ctx.t("dub_perf_" + key), key)
+        pf.setCurrentIndex(max(pf.findData(self.project["cues"][r].get("dub_perf") or "neutral"), 0))
+        pf.currentIndexChanged.connect(lambda _i, r=r, pf=pf: self._set_cue(r, "dub_perf", None if pf.currentData() == "neutral" else pf.currentData()))
+        self.cue_table.setCellWidget(r, 7, pf)
 
     # ---- timeline / comparison ----
     def update_timeline(self, orig=KEEP, dub=KEEP, duration=None):
@@ -388,14 +444,17 @@ class DubbingPage(QWidget):
         if item.column() == 2:                                   # reassign this sentence to another speaker (or a new id)
             new = item.text().strip()
             c["speaker"] = "" if new == "-" else new
+            self.mark_dirty()
             self.fill_table()
             self.refresh()
             self.update_timeline()
         elif item.column() == 3:
             c["text"] = item.text()
+            self.mark_dirty()
         elif item.column() == 4:
             try:
                 c["dub_shift"] = max(-MAX_SHIFT, min(MAX_SHIFT, float(item.text().replace(",", "."))))
+                self.mark_dirty()
             except ValueError:
                 item.setText("%g" % float(c.get("dub_shift", 0.0) or 0.0))
             self.update_timeline()
@@ -406,6 +465,8 @@ class DubbingPage(QWidget):
         for c in self.project["cues"]:
             if str(c.get("speaker", "") or "") == src:
                 c["speaker"] = dst; n += 1
+        if n:
+            self.mark_dirty()
         self.fill_cues(); self.fill_table(); self.refresh()
         return n
 
@@ -452,6 +513,7 @@ class DubbingPage(QWidget):
             return
         for i in res["rows"]:
             self.project["cues"][i]["speaker"] = res["new_id"]
+        self.mark_dirty()
         self.fill_cues(); self.fill_table(); self.refresh()
         self.status.setText(self.ctx.t("dub_split_done") % (len(res["rows"]), res["new_id"]))
 
@@ -477,17 +539,66 @@ class DubbingPage(QWidget):
         self.ck_stems.setChecked(bool(st.get("stems", False)))
         self.ck_lip.setChecked(bool(st.get("lipsync", False)))
 
-    def save_edits(self, quiet: bool = False):
-        if self.project is None or self.project_path is None:
-            return
-        self.project["dub_settings"] = self.collect_settings()
+    # ---- persistence ----
+    def _mtime(self):
         try:
-            atomic_write_json(self.project_path, self.project)
-        except OSError as e:
+            return self.project_path.stat().st_mtime_ns
+        except (OSError, AttributeError):
+            return None
+
+    def _set_cue(self, row: int, key: str, value):
+        self.project["cues"][row][key] = value
+        self.mark_dirty()
+
+    def mark_dirty(self):
+        self._dirty = True
+        self._autosave.start()
+
+    def flush(self) -> bool:
+        """Save only if something changed since loading / the last save (sentences, voices or mix settings)."""
+        self._autosave.stop()
+        if self.project is None or self.project_path is None:
+            return True
+        if self._dirty or self.collect_settings() != self._baseline:
+            return self.save_edits(quiet=True)
+        return True
+
+    def reload_if_changed(self):
+        """The subtitle editor saved the same project: pick up its text before anything here is saved."""
+        if self.project is None or self._dirty or self._mtime() == self._stamp or not self.project_path.is_file():
+            return
+        if self.thread is None:
+            self.load(self.project_path)
+            return
+        try:                        # a running job keeps its own copy: refresh only what is shown (and saved later)
+            self.project = load_project(self.project_path)
+        except OVTError as e:
             self.status.setText(str(e))
             return
+        self._stamp = self._mtime()
+        self.fill_cues()
+
+    def save_edits(self, quiet: bool = False) -> bool:
+        if self.project is None or self.project_path is None:
+            return True
+        settings = self.collect_settings()
+        try:
+            if not self._dirty and self._stamp is not None and self._mtime() != self._stamp:
+                self.project = load_project(self.project_path)     # changed elsewhere: keep that, add our settings
+                self.fill_cues()
+            self.project["dub_settings"] = settings
+            backup = self.project_path.with_name(self.project_path.name + ".bak")
+            if self.project_path.is_file() and not backup.exists():
+                shutil.copy2(self.project_path, backup)
+            atomic_write_json(self.project_path, self.project)
+        except (OSError, OVTError) as e:
+            self.status.setText(str(e))
+            self._dirty = True                  # keep it pending: retried later, and closing asks first
+            return False
+        self._dirty, self._baseline, self._stamp = False, settings, self._mtime()
         if not quiet:
             self.status.setText(self.ctx.t("dub_saved"))
+        return True
 
     def _log_error(self, code, msg):
         import datetime

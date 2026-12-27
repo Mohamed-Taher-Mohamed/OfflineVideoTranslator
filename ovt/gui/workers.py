@@ -3,7 +3,10 @@ import threading
 
 from PySide6.QtCore import QThread, Signal
 
+from .. import debuglog
 from ..errors import CancelledError, OVTError
+
+_log = debuglog.get("jobs")
 
 
 class JobThread(QThread):
@@ -21,17 +24,29 @@ class JobThread(QThread):
         self.cancel_event.set()
 
     def run(self):
+        last = [None]
+
+        def prog(p):
+            st = getattr(p, "stage", None)
+            if st != last[0]:                                   # one line per stage change, not per tick
+                last[0] = st
+                _log.info("job stage -> %s (%s)", st, getattr(p, "message", ""))
+            self.progress.emit(p)
         try:
-            pl = self.builder(self.options, self.progress.emit, self.cancel_event)
-            self.done.emit(pl.run(self.options))
+            _log.info("job start: %s", getattr(self.options, "path", self.options))
+            pl = self.builder(self.options, prog, self.cancel_event)
+            res = pl.run(self.options)
+            _log.info("job done: outputs=%s warnings=%d", sorted(getattr(res, "outputs", {}) or {}), len(getattr(res, "warnings", []) or []))
+            self.done.emit(res)
         except CancelledError:
+            _log.info("job cancelled")
             self.cancelled.emit()
         except OVTError as e:
+            self.error_trace = debuglog.failure("jobs", e)
             self.failed.emit(e.code, str(e))
         except Exception as e:            # never let a thread die silently
-            import traceback
+            self.error_trace = debuglog.failure("jobs", e)
             self.failed.emit("internal", "%s: %s" % (type(e).__name__, e))
-            self.error_trace = traceback.format_exc()
 
 
 class FuncThread(QThread):
@@ -45,12 +60,46 @@ class FuncThread(QThread):
         self.fn = fn
 
     def run(self):
+        name = getattr(self.fn, "__name__", "task")
+        _log.info("background task start: %s", name)
         try:
-            self.ok.emit(self.fn())
+            res = self.fn()
+            _log.info("background task ok: %s", name)
+            self.ok.emit(res)
         except OVTError as e:
+            self.error_trace = debuglog.failure("tasks", e)
             self.err.emit(e.code, str(e))
         except Exception as e:
+            self.error_trace = debuglog.failure("tasks", e)
             self.err.emit("internal", "%s: %s" % (type(e).__name__, e))
+
+
+class DownloadThread(FuncThread):
+    """A FuncThread for downloads: fn(progress, cancel). `amount` carries bytes (done, total; total 0 = unknown)."""
+    amount = Signal(object, object)
+
+    def __init__(self, fn, parent=None):
+        self.cancel_event = threading.Event()
+        last = [None]
+
+        def progress(done, total):
+            step = int(200 * done / total) if total else done >> 20
+            if step != last[0]:
+                last[0] = step
+                self.amount.emit(done, total)
+        super().__init__(lambda: fn(progress, self.cancel_event), parent)
+
+    def watch(self, bar):
+        """Show this download in `bar` (hidden again when the download ends)."""
+        bar.setRange(0, 0); bar.setFormat(""); bar.setVisible(True)
+
+        def show(done, total):
+            bar.setRange(0, 1000 if total else 0)
+            if total:
+                bar.setValue(int(1000 * done / total))
+            bar.setFormat("%.1f / %.1f MB" % (done / 2**20, total / 2**20) if total else "%.1f MB" % (done / 2**20))
+        self.amount.connect(show)
+        self.finished.connect(lambda: bar.setVisible(False))
 
 
 class DubThread(QThread):
@@ -71,11 +120,26 @@ class DubThread(QThread):
 
     def run(self):
         from ..dubbing.job import run_dub
+        a = self.args
+        _log.info("dubbing start: mode=%s lipsync=%s stems=%s keep_original=%s device=%s regenerate=%s", a.get("mode"), a.get("lipsync"),
+                  a.get("stems"), a.get("keep_original"), a.get("device"), sorted(a.get("regenerate") or []))
+        last = [""]
+
+        def prog(d, t, m):
+            if str(m) != last[0]:
+                last[0] = str(m)
+                _log.info("dubbing: %s (%s/%s)", m, d, t)
+            self.progress.emit(int(d), int(t), str(m))
         try:
-            self.done.emit(run_dub(progress=lambda d, t, m: self.progress.emit(int(d), int(t), str(m)), cancel=self.cancel_event, **self.args))
+            res = run_dub(progress=prog, cancel=self.cancel_event, **self.args)
+            _log.info("dubbing done: outputs=%s warnings=%s cast=%s", sorted(res.get("outputs", {})), res.get("warning_counts"), res.get("cast"))
+            self.done.emit(res)
         except CancelledError:
+            _log.info("dubbing cancelled")
             self.cancelled.emit()
         except OVTError as e:
+            debuglog.failure("dubbing", e)
             self.failed.emit(e.code, str(e))
         except Exception as e:
+            debuglog.failure("dubbing", e)
             self.failed.emit("internal", "%s: %s" % (type(e).__name__, e))

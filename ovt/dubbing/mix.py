@@ -5,8 +5,8 @@ Modes for the original soundtrack:
   under   : original kept at a fixed lower level under the dub
   duck    : original lowered ONLY while the dub speaks (side-chain compression)
   background : the original with its DIALOGUE REMOVED by a separation model (music + effects only) under the dub
-Honest limit: lowering the original does not remove the original dialogue; that needs a dialogue/music separation
-model, which is not part of this build."""
+Honest limit: lowering the original does not remove the original dialogue; only "background" does, and it needs a
+separation model to be installed."""
 import subprocess
 from pathlib import Path
 
@@ -15,6 +15,8 @@ from ..fsutil import ensure_free_space, unique_path
 from ..media import FFmpeg, _NO_WINDOW
 
 MODES = ("replace", "under", "duck", "background")
+# original + dub are summed without normalisation: catch the peaks so loud passages do not clip (crackle)
+_LIMIT = "alimiter=limit=0.97:level=false"
 
 
 def build_mixed_audio(ff: FFmpeg, source, audio_index: int, dub_wav, out_wav, mode: str = "duck",
@@ -30,7 +32,7 @@ def build_mixed_audio(ff: FFmpeg, source, audio_index: int, dub_wav, out_wav, mo
     if mode == "background":                       # dialogue really removed: dub over the music+effects stem
         if not background_wav or not Path(background_wav).is_file():
             raise MediaError("The separated background audio is missing.")
-        graph = ("[0:a]%s,volume=%gdB[o];[1:a]%s[d];[o][d]amix=inputs=2:duration=longest:normalize=0[m]" % (fmt, original_db, fmt))
+        graph = ("[0:a]%s,volume=%gdB[o];[1:a]%s[d];[o][d]amix=inputs=2:duration=longest:normalize=0,%s[m]" % (fmt, original_db, fmt, _LIMIT))
         cmd = [ff.ffmpeg, "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-i", str(background_wav), "-i", str(dub_wav),
                "-filter_complex", graph, "-map", "[m]", "-c:a", "pcm_s16le", "-y", str(tmp)]
     elif mode == "replace":
@@ -40,11 +42,11 @@ def build_mixed_audio(ff: FFmpeg, source, audio_index: int, dub_wav, out_wav, mo
         orig = "[0:a:%d]%s,volume=%gdB[o]" % (audio_index, fmt, original_db)
         dub = "[1:a]%s" % fmt
         if mode == "under":
-            graph = "%s;%s[d];[o][d]amix=inputs=2:duration=longest:normalize=0[m]" % (orig, dub)
+            graph = "%s;%s[d];[o][d]amix=inputs=2:duration=longest:normalize=0,%s[m]" % (orig, dub, _LIMIT)
         else:
             graph = ("[0:a:%d]%s[o0];[1:a]%s,asplit=2[d1][d2];[o0][d1]sidechaincompress=threshold=0.02:ratio=12:"
-                     "attack=20:release=350[duck];[duck]volume=%gdB[o];[o][d2]amix=inputs=2:duration=longest:normalize=0[m]"
-                     % (audio_index, fmt, fmt, original_db / 2.0))
+                     "attack=20:release=350[duck];[duck]volume=%gdB[o];[o][d2]amix=inputs=2:duration=longest:normalize=0,%s[m]"
+                     % (audio_index, fmt, fmt, original_db / 2.0, _LIMIT))
         cmd = [ff.ffmpeg, "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-i", str(source), "-i", str(dub_wav),
                "-filter_complex", graph, "-map", "[m]", "-c:a", "pcm_s16le", "-y", str(tmp)]
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, **_NO_WINDOW)

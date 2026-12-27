@@ -18,7 +18,9 @@ def main():
     app = QApplication(sys.argv)
     paths = Paths().ensure()
     settings = Settings.load(paths)
-    from .. import gpu
+    from .. import debuglog, gpu
+    debuglog.setup(paths); debuglog.install_hooks(); debuglog.install_qt_handler()
+    debuglog.LOGGER.info("GUI starting: offline_mode=%s device=%s ui=%s", settings.offline_mode, settings.device, settings.ui_language)
     gpu.activate(paths)
     if settings.offline_mode:
         netguard.enable_offline(paths.logs / "network.log")
@@ -30,6 +32,10 @@ def main():
     quit_ms = os.environ.get("OVT_SMOKE_QUIT_MS")       # smoke tests: start the real GUI, then close it by itself
     if quit_ms:
         QTimer.singleShot(int(quit_ms), app.quit)
+    else:
+        from ..components import missing_required
+        if missing_required(paths, ctx.models, settings):
+            QTimer.singleShot(0, w.open_setup)
     return app.exec()
 
 

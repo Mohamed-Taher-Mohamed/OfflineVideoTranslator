@@ -18,7 +18,7 @@ from typing import Dict, List, Optional
 
 from .errors import ModelIntegrityError, ModelMissingError, OfflineViolation, OVTError
 from .fsutil import atomic_write_json, read_json
-from . import netguard
+from . import debuglog, netguard
 
 MANIFEST = "model.ovt.json"
 ASR_REQUIRED = ("model.bin", "config.json", "tokenizer.json")
@@ -70,6 +70,9 @@ def detect_tts_pack(d: Path) -> str:
     return "vits"
 
 
+_log = debuglog.get("models")
+
+
 class ModelManager:
     def __init__(self, paths):
         self.paths = paths
@@ -103,6 +106,7 @@ class ModelManager:
                      languages: Optional[List[str]] = None, license: str = "", source: str = "",
                      expected_sha256: Optional[Dict[str, str]] = None, move: bool = False) -> Dict:
         src = Path(src)
+        _log.info("import %s/%s from %s (move=%s)", kind, model_id, src, move)
         dest = self._dir(kind, model_id)
         staging = dest.with_name(dest.name + ".importing")
         if staging.exists():
@@ -222,6 +226,7 @@ class ModelManager:
         m = self.get(kind, model_id)
         problems = self.verify(kind, model_id, full=False)
         if problems:
+            _log.error("model %s/%s is damaged: %s", kind, model_id, problems)
             raise ModelIntegrityError("Model '%s' is damaged (%s). Re-import it." % (model_id, "; ".join(problems)))
         return m
 
@@ -230,24 +235,19 @@ class ModelManager:
             shutil.rmtree(self.paths.models / "mt-extracted" / model_id, ignore_errors=True)
 
     def delete(self, kind, model_id) -> None:
+        _log.info("delete %s/%s", kind, model_id)
         d = self._dir(kind, model_id)
         if d.exists():
             shutil.rmtree(d)
         self._clear_extracted(kind, model_id)
 
-    def download_asr(self, key: str, allow_network: bool = False) -> Dict:
-        """Explicit user action. Refuses while offline mode is on. NOT exercised in the dev sandbox."""
+    def download_asr(self, key: str, allow_network: bool = False, progress=None, cancel=None) -> Dict:
+        """Explicit user action. Refuses while offline mode is on. Uses the program's own resumable, checksum-verified
+        downloader (the same code as every other model), not huggingface_hub: that library's newer HTTP/Xet stack has its
+        own failure modes inside a packaged exe."""
         if netguard.is_offline() and not allow_network:
             raise OfflineViolation("Offline mode is ON: downloads are blocked. Approve a one-time download window, or import a local copy.")
         if key not in ASR_CATALOG:
             raise OVTError("unknown catalog model: %s (known: %s)" % (key, ", ".join(ASR_CATALOG)))
-        from huggingface_hub import snapshot_download  # imported lazily: only the downloader needs it
-        info = ASR_CATALOG[key]
-        tmp = self.paths.temp / ("dl-" + key)
-        with netguard.temporarily_online("download " + info["repo"]):
-            snapshot_download(info["repo"], local_dir=str(tmp), allow_patterns=[
-                "config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"])
-        m = self.import_model("asr", tmp, key, name=key, license=info["license"],
-                              source="https://huggingface.co/" + info["repo"])
-        shutil.rmtree(tmp, ignore_errors=True)
-        return m
+        from .downloader import download_asr_model
+        return download_asr_model(self.paths, self, key, progress=progress, cancel=cancel)

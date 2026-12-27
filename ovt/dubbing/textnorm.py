@@ -71,7 +71,8 @@ def _number_words(token: str) -> str:
 
 
 _NUM = r"\d+(?:[.,٫]\d+)?"
-_ANNOTATION_ONLY = re.compile(r"^\s*(?:[\[\(＜<{].*[\]\)＞>}]|[♪♫🎵🎶].*|\*.*\*)\s*$", re.S)
+# a line made ONLY of annotations. Each group must close before any other text: "(laughs) let's go (leaves)" is speech.
+_ANNOTATION_ONLY = re.compile(r"^\s*(?:(?:\[[^\[\]]*\]|\([^()]*\)|＜[^＜＞]*＞|<[^<>]*>|\{[^{}]*\}|\*[^*]*\*)\s*)+$|^\s*[♪♫🎵🎶].*$", re.S)
 _SQUARE = re.compile(r"\[[^\]]*\]|♪+|♫+|🎵|🎶")
 
 
