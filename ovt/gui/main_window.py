@@ -1,7 +1,7 @@
 import sys
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QScrollArea, QLabel, QListWidget, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QHBoxLayout, QScrollArea, QLabel, QListWidget, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import netguard
 from .context import Ctx
@@ -17,6 +17,16 @@ from .theme import palette, stylesheet
 
 NAV = [("nav_home", HomePage), ("nav_editor", EditorPage), ("nav_preview", PreviewPage), ("nav_models", ModelsPage), ("nav_settings", SettingsPage),
        ("nav_logs", LogsPage), ("nav_privacy", PrivacyPage), ("nav_dubbing", DubbingPage)]
+
+
+def compact(page):
+    """Fonts differ between PCs (wider on Windows): long list entries and long captions must not set the page width."""
+    for combo in page.findChildren(QComboBox):
+        combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(8)
+    for label in page.findChildren(QLabel):
+        if len(label.text()) > 20:
+            label.setWordWrap(True)
 
 
 class PageStack(QStackedWidget):
@@ -60,6 +70,7 @@ class MainWindow(QMainWindow):
             self.nav.addItem(ctx.t(key))
             page = cls(ctx)
             self.pages[key] = page
+            compact(page)
             self.stack.addWidget(page)
         right = QVBoxLayout()
         self.banner = QLabel()

@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QSlider,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QMessageBox)
 
+from .flow import FlowLayout
 from .. import subtitles as sub
 from ..errors import OVTError
 from ..preview_logic import clock, cue_index_at, neighbour_start
@@ -104,13 +105,13 @@ class PreviewPage(QWidget):
         self.pos_ms = 0                      # last known position (updated at once on seek; the player's own lags)
 
         lay = QVBoxLayout(self)
-        top = QHBoxLayout()
+        top = FlowLayout()
         self.b_video, self.b_subs = QPushButton(t("pv_open_video")), QPushButton(t("pv_open_subs"))
         self.b_ext = QPushButton(t("pv_open_external"))
         for b in (self.b_video, self.b_subs, self.b_ext):
             top.addWidget(b)
         self.lbl_path = QLabel(""); self.lbl_path.setObjectName("hint")
-        top.addWidget(self.lbl_path, 1)
+        top.addWidget(self.lbl_path)
         lay.addLayout(top)
 
         body = QHBoxLayout()
@@ -140,7 +141,7 @@ class PreviewPage(QWidget):
         self.lbl_src.setLayoutDirection(Qt.LeftToRight); self.lbl_src.setObjectName("hint")
         left.addWidget(self.lbl_tr); left.addWidget(self.lbl_src)
 
-        ctl = QHBoxLayout()
+        ctl = FlowLayout()
         self.b_play, self.b_prev, self.b_next = QPushButton(t("pv_play")), QPushButton(t("pv_prev")), QPushButton(t("pv_next"))
         self.slider = QSlider(Qt.Horizontal); self.slider.setRange(0, 0); self.slider.setLayoutDirection(Qt.LeftToRight)
         self.lbl_time = QLabel("0:00 / 0:00"); self.lbl_time.setLayoutDirection(Qt.LeftToRight)
@@ -151,7 +152,7 @@ class PreviewPage(QWidget):
         self.vol = QSlider(Qt.Horizontal); self.vol.setRange(0, 100); self.vol.setValue(80); self.vol.setMaximumWidth(90)
         for w in (self.b_prev, self.b_play, self.b_next):
             ctl.addWidget(w)
-        ctl.addWidget(self.slider, 1); ctl.addWidget(self.lbl_time)
+        ctl.addWidget(self.slider); ctl.addWidget(self.lbl_time)
         ctl.addWidget(QLabel(t("pv_speed"))); ctl.addWidget(self.cb_speed)
         ctl.addWidget(QLabel(t("pv_volume"))); ctl.addWidget(self.vol)
         left.addLayout(ctl)

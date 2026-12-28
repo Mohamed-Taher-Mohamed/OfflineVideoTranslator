@@ -130,11 +130,11 @@ class PrivacyPage(QWidget):
         txt = QLabel(t("p_text")); txt.setWordWrap(True)
         self.lbl_off = QLabel()
         lay.addWidget(txt); lay.addWidget(self.lbl_off)
-        row = QHBoxLayout()
+        row = FlowLayout()
         self.b_test = QPushButton(t("p_test")); self.b_jobs = QPushButton(t("p_clear_jobs")); self.b_tmp = QPushButton(t("p_clear_temp"))
         for b in (self.b_test, self.b_jobs, self.b_tmp):
             row.addWidget(b)
-        row.addStretch(1)
+
         lay.addLayout(row)
         self.res = QLabel(""); lay.addWidget(self.res)
         hint = QLabel(t("p_jobs_note")); hint.setObjectName("hint"); hint.setWordWrap(True); lay.addWidget(hint)
