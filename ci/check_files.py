@@ -5,6 +5,9 @@ from pathlib import Path
 
 
 def main(root: str = ".") -> int:
+    for stream in (sys.stdout, sys.stderr):      # the Windows console encoding cannot print Arabic
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     root = Path(root)
     lines = (root / "ci" / "required_files.txt").read_text(encoding="utf-8").splitlines()
     missing = [l.strip() for l in lines if l.strip() and not (root / l.strip()).is_file()]
