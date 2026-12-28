@@ -263,3 +263,25 @@ def test_api_key_round_trip_and_not_clear_text_on_windows(tmp_path):
     assert Settings.load(paths).llm_api_key == "sk-secret-123"
     raw = (paths.settings / "settings.json").read_text(encoding="utf-8")
     assert ("sk-secret-123" in raw) == (sys.platform != "win32")
+
+
+def test_clip_of_exactly_the_maximum_length_does_not_recurse_forever():
+    from ovt.diarize.base import Turn
+    from ovt.speakers import make_clips
+    start = 1000.003
+    assert (start + 24.0) - start > 24.0                            # the floating point trap itself
+    clips = make_clips([Turn(start, start + 30.0, 0)], [], 1709.0)  # the first hard cut lands on start + 24
+    assert len(clips) == 2 and max(c.end - c.start for c in clips) <= 24.0 + 1e-6
+
+
+def test_hang_watch_writes_where_a_silent_job_is_stuck(tmp_path):
+    import time
+    from ovt import debuglog
+    from ovt.config import Paths
+    debuglog.setup(Paths(tmp_path).ensure())
+    w = debuglog.HangWatch(0.3)
+    w.beat()
+    time.sleep(1.0)                       # "stuck"
+    w.stop()
+    text = (tmp_path / "logs" / "hang-stacks.txt").read_text(encoding="utf-8")
+    assert "test_hang_watch_writes_where_a_silent_job_is_stuck" in text

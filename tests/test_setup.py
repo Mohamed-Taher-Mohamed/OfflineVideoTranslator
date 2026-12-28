@@ -124,3 +124,51 @@ def test_setup_dialog_close_button_works(tmp_path):
     d.b_close.click()
     app.processEvents()
     assert not d.isVisible() and d.result() == 0
+
+
+@pytest.mark.parametrize("lang", ["ar", "en"])
+def test_window_fits_a_small_laptop_screen(tmp_path, lang):
+    """Reported from Windows: the restored window was about two screens wide and dubbing controls overlapped."""
+    app, ctx = _ctx(tmp_path, lambda: (_ for _ in ()).throw(MediaError("none")))
+    ctx.settings.ui_language = lang
+    w = MainWindow(ctx)
+    w.show()
+    app.processEvents()
+    assert w.minimumSizeHint().width() <= 1000 and w.minimumSizeHint().height() <= 650
+    w.resize(1000, 640)
+    for row in range(w.nav.count()):
+        w.nav.setCurrentRow(row)
+        for _ in range(3):
+            app.processEvents()
+        assert w.width() == 1000 and w.scroll.horizontalScrollBar().maximum() == 0, w.nav.item(row).text()
+    w.close()
+
+
+def test_timeline_click_selects_the_sentence_in_a_narrow_arabic_window(tmp_path):
+    app, ctx = _ctx(tmp_path, lambda: (_ for _ in ()).throw(MediaError("none")))
+    w = MainWindow(ctx)
+    w.resize(1000, 640)
+    w.show()
+    w.nav.setCurrentRow(w.nav.count() - 1)
+    page = w.pages["nav_dubbing"]
+    t = page.cue_table
+    t.setRowCount(3)
+    for c in range(8):
+        t.setColumnWidth(c, 200)          # wider than the view: the case where Qt's selectRow does nothing
+    app.processEvents()
+    page.timeline.cue_clicked.emit(1)
+    assert [i.row() for i in t.selectionModel().selectedRows()] == [1]
+    w.close()
+
+
+def test_short_pages_do_not_scroll_like_the_tall_one(tmp_path):
+    app, ctx = _ctx(tmp_path, lambda: (_ for _ in ()).throw(MediaError("none")))
+    w = MainWindow(ctx)
+    w.resize(1366, 700)
+    w.show()
+    for row in (w.nav.count() - 1, 1):    # the tall dubbing page first, then the short editor page
+        w.nav.setCurrentRow(row)
+        for _ in range(3):
+            app.processEvents()
+    assert w.scroll.verticalScrollBar().maximum() == 0
+    w.close()

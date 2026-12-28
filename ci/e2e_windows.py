@@ -66,6 +66,24 @@ def main():
     audio = [s for s in json.loads(probe)["streams"] if s["codec_type"] == "audio"]
     assert [a.get("tags", {}).get("language") for a in audio][-1] == "ara" and len(audio) == 2, audio
     shutil.copy2(speech, out / "original-speech.wav")
+
+    # The speaker-detection path (reported from a real PC as stopping at 19% forever)
+    from ovt.config import Settings
+    from ovt.downloader import download_speaker_package
+    download_speaker_package(paths, ModelManager(paths), "titanet-small")
+    settings = Settings.load(paths)
+    settings.detect_speakers, settings.spk_model_id = True, "spk-titanet-small"
+    settings.save(paths)
+    out2 = ROOT / "e2e_out" / "speakers"
+    out2.mkdir(exist_ok=True)
+    try:
+        run(exe, "translate", video, "--src-lang", "en", "--asr-model", "whisper-tiny", "--mt-model", "argos-en-ar",
+            "--out-dir", out2, env=env, timeout=900)
+    finally:                                     # keep the evidence whether it passed, failed or hung
+        for name in ("debug.log", "hang-stacks.txt"):
+            if (paths.logs / name).is_file():
+                shutil.copy2(paths.logs / name, out2 / name)
+    assert list(out2.glob("*.ar.srt")), "speaker mode produced no subtitles"
     print("END TO END: OK ->", dubbed)
 
 
