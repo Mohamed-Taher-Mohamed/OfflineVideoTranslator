@@ -223,6 +223,8 @@ S = {
     "setup_installing": ('جارٍ التثبيت…', 'installing…'),
     "setup_cancelled": ('أُلغي. اضغط التحميل للمحاولة من جديد', 'cancelled; press download to try again'),
     "setup_open": ('تحميل المكونات الناقصة', 'Get missing components'),
+    "hung": ("لا تقدم منذ %d دقيقة. افتح «سجل الأخطاء» وأنشئ تقرير التشخيص، وأرسله مع logs\\hang-stacks.txt", "No progress for %d minutes. Create the diagnostic report and send it with logs\\hang-stacks.txt"),
+    "cancelling": ("جارٍ الإلغاء… يتوقف بعد انتهاء الخطوة الحالية، وقد يستغرق دقائق", "Cancelling… stops when the current step ends, which can take minutes"),
     "e_unsaved_title": ("تعديلات غير محفوظة", "Unsaved changes"),
     "e_unsaved": ("هناك تعديلات لم تُحفظ. هل تريد تجاهلها؟", "There are unsaved changes. Discard them?"),
     "dub_save_edits": ("حفظ التعديلات في المشروع", "Save edits to the project"), "dub_saved": ("تم الحفظ", "Saved"),

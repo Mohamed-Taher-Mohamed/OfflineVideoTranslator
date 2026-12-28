@@ -2,6 +2,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QMenu, QFileDialog, QProgressBar, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget, QAbstractItemView)
 
+from .flow import FlowLayout
 from .. import downloader, netguard
 from .i18n import LANG_NAMES
 from ..errors import OVTError
@@ -18,7 +19,7 @@ class ModelsPage(QWidget):
         self.job = None
         t = ctx.t
         lay = QVBoxLayout(self)
-        row = QHBoxLayout()
+        row = FlowLayout()
         self.b = {}
         for k in ("m_import_asr", "m_import_mt_file", "m_import_mt_dir", "m_import_tts", "m_import_sep", "m_import_lip", "m_verify", "m_delete", "m_set_default", "m_download"):
             self.b[k] = QPushButton(t(k))
@@ -26,7 +27,7 @@ class ModelsPage(QWidget):
         b_setup = QPushButton(t("setup_open"))
         b_setup.clicked.connect(lambda: QTimer.singleShot(0, self.window().open_setup))
         row.addWidget(b_setup)
-        row.addStretch(1)
+
         lay.addLayout(row)
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels([t(k) for k in ("m_kind", "m_id", "m_version", "m_size", "m_langs", "m_license", "m_source", "m_default")])

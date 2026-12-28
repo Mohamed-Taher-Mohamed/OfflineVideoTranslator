@@ -6,6 +6,7 @@ from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QMessageBox, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
+from .flow import FlowLayout
 from .. import netguard
 from ..errors import OfflineViolation
 
@@ -25,7 +26,7 @@ class LogsPage(QWidget):
         self.file = ctx.paths.logs / "errors.log"
         t = ctx.t
         lay = QVBoxLayout(self)
-        row = QHBoxLayout()
+        row = FlowLayout()
         self.b_ref, self.b_exp, self.b_clr = QPushButton(t("l_refresh")), QPushButton(t("l_export")), QPushButton(t("l_clear"))
         self.b_diag = QPushButton(t("l_diag"))
         self.b_report = QPushButton(t("l_report")); self.b_report.setObjectName("primary")
@@ -35,7 +36,7 @@ class LogsPage(QWidget):
         for b in (self.b_report, self.b_open_rep, self.b_diag, self.b_ref, self.b_exp, self.b_clr):
             row.addWidget(b)
         row.addWidget(self.cb_log)
-        row.addStretch(1)
+
         lay.addLayout(row)
         self.view = QPlainTextEdit(); self.view.setReadOnly(True)
         lay.addWidget(self.view, 1)

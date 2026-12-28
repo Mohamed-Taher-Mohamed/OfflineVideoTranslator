@@ -9,6 +9,7 @@ import shutil
 from PySide6.QtWidgets import (QStyledItemDelegate, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
+from .flow import FlowLayout
 from .. import subtitles as sub
 from ..errors import OVTError
 from ..fsutil import atomic_write_json, atomic_write_text
@@ -43,14 +44,14 @@ class EditorPage(QWidget):
         self._autosave.timeout.connect(self.flush)
         t = ctx.t
         lay = QVBoxLayout(self)
-        row = QHBoxLayout()
+        row = FlowLayout()
         self.b_open, self.b_save, self.b_txt = QPushButton(t("e_open")), QPushButton(t("e_save")), QPushButton(t("e_save_txt"))
         self.sp = QDoubleSpinBox()
         self.sp.setRange(-3600, 3600); self.sp.setDecimals(3); self.sp.setSingleStep(0.1)
         self.b_shift, self.b_reset = QPushButton(t("e_apply_shift")), QPushButton(t("e_reset_time"))
         for w in (self.b_open, self.b_save, self.b_txt, QLabel(t("e_shift")), self.sp, self.b_shift, self.b_reset):
             row.addWidget(w)
-        row.addStretch(1)
+
         lay.addLayout(row)
         self.lbl = QLabel("")
         self.lbl.setObjectName("hint")

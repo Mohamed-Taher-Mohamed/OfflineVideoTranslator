@@ -251,7 +251,12 @@ def main(argv=None) -> int:
             cancel = threading.Event()
             last = [""]
 
+            from . import debuglog
+            watch = debuglog.HangWatch()
+            watch.beat()
+
             def prog(p):
+                watch.beat()
                 line = "[%-9s] %5.1f%%  %s" % (p.stage, p.fraction * 100, p.message)
                 if line != last[0]:
                     print(line, file=sys.stderr); last[0] = line
@@ -260,6 +265,8 @@ def main(argv=None) -> int:
                 r = pl.run(opts)
             except KeyboardInterrupt:
                 cancel.set(); print("interrupted; progress kept, re-run to resume", file=sys.stderr); return 130
+            finally:
+                watch.stop()
             print(json.dumps(r.to_dict(), ensure_ascii=False, indent=2))
         return 0
     except OVTError as e:

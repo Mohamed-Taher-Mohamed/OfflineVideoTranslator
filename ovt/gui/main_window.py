@@ -1,7 +1,7 @@
 import sys
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QScrollArea, QLabel, QListWidget, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import netguard
 from .context import Ctx
@@ -13,10 +13,26 @@ from .pages_misc import LogsPage, PrivacyPage
 from .pages_models import ModelsPage
 from .pages_preview import PreviewPage
 from .pages_settings import SettingsPage
-from .theme import stylesheet
+from .theme import palette, stylesheet
 
 NAV = [("nav_home", HomePage), ("nav_editor", EditorPage), ("nav_preview", PreviewPage), ("nav_models", ModelsPage), ("nav_settings", SettingsPage),
        ("nav_logs", LogsPage), ("nav_privacy", PrivacyPage), ("nav_dubbing", DubbingPage)]
+
+
+class PageStack(QStackedWidget):
+    """As tall as the page being SHOWN needs, not as the tallest page (which would make every page scroll)."""
+
+    def minimumSizeHint(self):
+        page = self.currentWidget()
+        return page.minimumSizeHint() if page else super().minimumSizeHint()
+
+    def hasHeightForWidth(self):
+        page = self.currentWidget()
+        return bool(page and page.hasHeightForWidth())
+
+    def heightForWidth(self, width):
+        page = self.currentWidget()
+        return page.heightForWidth(width) if page else -1
 
 
 class MainWindow(QMainWindow):
@@ -31,13 +47,14 @@ class MainWindow(QMainWindow):
         ctx.i18n = I18n(ctx.settings.ui_language)
         app = QApplication.instance()
         app.setLayoutDirection(Qt.RightToLeft if ctx.i18n.rtl else Qt.LeftToRight)
+        app.setPalette(palette(ctx.settings.theme))      # custom-painted widgets (timeline) use the palette
         app.setStyleSheet(stylesheet(ctx.settings.theme))
         self.setWindowTitle(ctx.t("app_title"))
         root = QWidget()
         h = QHBoxLayout(root)
         h.setContentsMargins(0, 0, 0, 0)
         self.nav = QListWidget(); self.nav.setObjectName("nav"); self.nav.setFixedWidth(190)
-        self.stack = QStackedWidget()
+        self.stack = PageStack()
         self.pages = {}
         for key, cls in NAV:
             self.nav.addItem(ctx.t(key))
@@ -47,7 +64,11 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout()
         self.banner = QLabel()
         right.addWidget(self.banner)
-        right.addWidget(self.stack, 1)
+        scroll = self.scroll = QScrollArea()         # a small screen scrolls instead of squeezing controls together
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(self.stack)
+        right.addWidget(scroll, 1)
         self.status = QLabel("")
         self.status.setObjectName("hint")
         right.addWidget(self.status)
@@ -69,6 +90,8 @@ class MainWindow(QMainWindow):
         debuglog.get("gui").info("page -> %s", NAV[row][0] if 0 <= row < len(NAV) else row)
         self.flush_edits()
         self.stack.setCurrentIndex(row)
+        self.stack.updateGeometry()
+        self.scroll.verticalScrollBar().setValue(0)
         key = NAV[row][0]
         if key in ("nav_editor", "nav_dubbing"):
             self.pages[key].reload_if_changed()

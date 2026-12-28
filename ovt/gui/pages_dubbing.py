@@ -8,6 +8,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QScrollArea, QInputDialog, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from .flow import FlowLayout, RowTable
 from .. import downloader
 from ..dubbing.engines.multi import default_engine
 from ..dubbing.job import cues_from_project, load_project
@@ -50,7 +51,7 @@ class DubbingPage(QWidget):
         self.lbl_proj = QLabel(t("dub_no_project")); self.lbl_proj.setWordWrap(True)
         row.addWidget(self.b_open); row.addWidget(self.b_dl); row.addWidget(self.lbl_proj, 1)
         lay.addLayout(row)
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, 4); self.table.setMinimumHeight(130)
         self.table.setHorizontalHeaderLabels([t("dub_col_speaker"), t("dub_col_cues"), t("dub_col_voice"), t("dub_col_speed")])
         self.table.horizontalHeader().setStretchLastSection(True)
         lay.addWidget(self.table, 1)
@@ -70,13 +71,13 @@ class DubbingPage(QWidget):
         self.timeline.cue_clicked.connect(lambda r: self.cue_table.selectRow(r))
         self.timeline.cue_shifted.connect(self.on_block_dragged)
         self.wf = None
-        self.cue_table = QTableWidget(0, 8)
+        self.cue_table = RowTable(0, 8); self.cue_table.setMinimumHeight(300)
         self.cue_table.setHorizontalHeaderLabels(["#", t("dub_col_time"), t("dub_col_speaker"), t("dub_col_text"), t("dub_col_shift"),
                                                   t("dub_col_voice1"), t("dub_col_speed1"), t("dub_col_perf")])
         self.cue_table.horizontalHeader().setStretchLastSection(True)
         self.cue_table.setSelectionBehavior(QTableWidget.SelectRows)
         lay.addWidget(self.cue_table, 2)
-        crow = QHBoxLayout()
+        crow = FlowLayout()
         self.b_listen, self.b_regen, self.b_save = QPushButton(t("dub_listen")), QPushButton(t("dub_regen")), QPushButton(t("dub_save_edits"))
         self.b_play_result = QPushButton(t("dub_play_result")); self.b_play_result.setEnabled(False)
         self.b_merge = QPushButton(t("dub_merge"))
@@ -88,7 +89,7 @@ class DubbingPage(QWidget):
         for b in (self.b_listen, self.b_orig, self.b_regen, self.b_merge, self.b_split, self.b_addref, self.b_clone, self.b_save, self.b_play_result):
             crow.addWidget(b)
         lay.addLayout(crow)
-        opt = QHBoxLayout()
+        opt = FlowLayout()
         opt.addWidget(QLabel(t("dub_mode")))
         self.cb_mode = QComboBox()
         for code, key in MODES:
@@ -102,9 +103,9 @@ class DubbingPage(QWidget):
         self.sp_db = QDoubleSpinBox(); self.sp_db.setRange(-60.0, 0.0); self.sp_db.setSingleStep(1.0); self.sp_db.setValue(-18.0)
         self.sp_db.setSuffix(" dB")
         opt.addWidget(self.sp_db)
-        opt.addWidget(self.ck_keep); opt.addWidget(self.ck_video); opt.addWidget(self.ck_stems); opt.addWidget(self.ck_lip); opt.addStretch(1)
+        opt.addWidget(self.ck_keep); opt.addWidget(self.ck_video); opt.addWidget(self.ck_stems); opt.addWidget(self.ck_lip)
         lay.addLayout(opt)
-        row2 = QHBoxLayout()
+        row2 = FlowLayout()
         self.b_go, self.b_cancel, self.b_folder = QPushButton(t("dub_generate")), QPushButton(t("dub_cancel")), QPushButton(t("dub_open_folder"))
         self.b_cancel.setEnabled(False); self.b_folder.setEnabled(False)
         for b in (self.b_go, self.b_cancel, self.b_folder):
@@ -112,7 +113,7 @@ class DubbingPage(QWidget):
         lay.addLayout(row2)
         self.bar = QProgressBar(); self.bar.setRange(0, 100)
         self.status = QLabel(""); self.status.setWordWrap(True)
-        self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumHeight(150)
+        self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumHeight(150); self.log.setMinimumHeight(70)
         lay.addWidget(self.bar); lay.addWidget(self.status); lay.addWidget(self.log)
         self.player = None
         self._dirty, self._baseline, self._stamp = False, None, None

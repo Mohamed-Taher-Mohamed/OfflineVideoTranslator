@@ -63,7 +63,8 @@ def _overlap(a0, a1, b0, b1):
 
 
 def _split_clip(c: Clip, vad: Sequence[Tuple[float, float]], max_len: float) -> List[Clip]:
-    if c.end - c.start <= max_len:
+    # the tolerance matters: 1031.2 - 1007.2 is 24.000000000000114, which was cut at 1007.2 + 24 = the same clip, forever
+    if c.end - c.start <= max_len + 1e-6:
         return [c]
     inner = [(s, e) for s, e in vad if s < c.end and e > c.start]
     cut = None

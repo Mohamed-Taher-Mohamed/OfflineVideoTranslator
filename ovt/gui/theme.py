@@ -1,5 +1,17 @@
+from PySide6.QtGui import QColor, QPalette
+
 LIGHT = dict(bg="#f4f5f7", panel="#ffffff", text="#1b1f24", sub="#5b6470", accent="#1f6feb", border="#d0d5dc", sel="#dbe8ff", bar="#e6e9ee")
 DARK = dict(bg="#14171b", panel="#1c2026", text="#e8eaed", sub="#9aa3ad", accent="#4c9aff", border="#313843", sel="#25405f", bar="#2a3038")
+
+
+def palette(theme: str) -> QPalette:
+    c = DARK if theme == "dark" else LIGHT
+    p = QPalette()
+    for role, key in ((QPalette.Window, "bg"), (QPalette.Base, "panel"), (QPalette.AlternateBase, "bar"),
+                      (QPalette.Button, "panel"), (QPalette.WindowText, "text"), (QPalette.Text, "text"),
+                      (QPalette.ButtonText, "text"), (QPalette.Highlight, "sel"), (QPalette.HighlightedText, "text")):
+        p.setColor(role, QColor(c[key]))
+    return p
 
 
 def stylesheet(theme: str) -> str:

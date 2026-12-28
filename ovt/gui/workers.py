@@ -26,7 +26,10 @@ class JobThread(QThread):
     def run(self):
         last = [None]
 
+        watch = debuglog.HangWatch()
+
         def prog(p):
+            watch.beat()
             st = getattr(p, "stage", None)
             if st != last[0]:                                   # one line per stage change, not per tick
                 last[0] = st
@@ -34,6 +37,7 @@ class JobThread(QThread):
             self.progress.emit(p)
         try:
             _log.info("job start: %s", getattr(self.options, "path", self.options))
+            watch.beat()
             pl = self.builder(self.options, prog, self.cancel_event)
             res = pl.run(self.options)
             _log.info("job done: outputs=%s warnings=%d", sorted(getattr(res, "outputs", {}) or {}), len(getattr(res, "warnings", []) or []))
@@ -47,6 +51,8 @@ class JobThread(QThread):
         except Exception as e:            # never let a thread die silently
             self.error_trace = debuglog.failure("jobs", e)
             self.failed.emit("internal", "%s: %s" % (type(e).__name__, e))
+        finally:
+            watch.stop()
 
 
 class FuncThread(QThread):

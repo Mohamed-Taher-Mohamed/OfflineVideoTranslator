@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridL
                                QMessageBox, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget, QPlainTextEdit, QDialog, QLineEdit)
 
+from .flow import FlowLayout
 from ..errors import OVTError
 from ..media import SUPPORTED_EXT
 from ..pipeline import JobOptions
@@ -77,14 +78,14 @@ class HomePage(QWidget):
         rows = (("add_videos", "remove", "start_all", "pause", "resume", "cancel", "retry"),
                 ("open_folder", "report", "preview_btn", "edit_result", "dub_result", "export_video"))
         for keys in rows:                       # two rows: ten buttons do not fit in one line of a normal window
-            row = QHBoxLayout()
+            row = FlowLayout()
             for key in keys:
                 b = QPushButton(t(key))
                 if key == "start_all":
                     b.setObjectName("primary")
                 self.btn[key] = b
                 row.addWidget(b)
-            row.addStretch(1)
+
             lay.addLayout(row)
 
         self.table = QTableWidget(0, len(COLS))
@@ -454,7 +455,9 @@ class HomePage(QWidget):
             return
         elapsed = time.time() - self._job_t0
         self.render_info(self._last_p, elapsed)
-        if time.time() - self._last_event > 20:
+        if time.time() - self._last_event > 300:       # the watchdog has written the stacks by now
+            self.lbl_stage.setText(self.ctx.t("hung") % int((time.time() - self._last_event) // 60))
+        elif time.time() - self._last_event > 20:
             self.lbl_stage.setText("%s: %s — %s" % (self.ctx.t("stage"), self.ctx.t("stage_" + self._last_p.stage),
                                                     self.ctx.t("still_working")))
 
@@ -511,6 +514,8 @@ class HomePage(QWidget):
             return
         if it.status == "running":
             self.stop_current("cancel")
+            # the current step (e.g. speaker detection) cannot be interrupted: say so instead of looking frozen
+            self.status_message.emit(self.ctx.t("cancelling"))
         elif it.status in ("queued", "paused"):
             it.status = "cancelled"
             self.refresh()

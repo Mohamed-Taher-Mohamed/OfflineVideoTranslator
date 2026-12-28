@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from . import __version__
+from . import __version__, debuglog
 from .asr.base import Segment, dedupe_repeats
 from .errors import (CancelledError, DiskSpaceError, ModelMissingError, OVTError,
                      UnsupportedLanguageError, UnsupportedMediaError)
@@ -131,6 +131,11 @@ class Pipeline:
         eta = (el / frac - el) if frac > 0.03 else None
         self._progress(Progress(stage, min(frac, 1.0), msg, chunk, chunks, el, eta, detail, speed))
 
+    def _step(self, stage, frac, text, arabic):
+        """`text` (English) goes to the log and the console; the live box shows the Arabic."""
+        debuglog.get("pipeline").info("step: %s", text)
+        self._emit(stage, frac, text, detail=arabic)
+
     def _model_fp(self, kind, model_id):
         if not self.models or not model_id:
             return model_id or ""
@@ -220,7 +225,10 @@ class Pipeline:
                     self._emit("asr", 0.7 * (k + 1) / n, "Resumed chunk %d/%d" % (k + 1, n), k + 1, n)
                     continue
                 if backend is None:
+                    self._step("asr", 0.7 * k / n, "loading the speech model", "جارٍ تحميل موديل الكلام…")
                     backend = self.asr_factory()
+                    self._step("asr", 0.7 * k / n, "speech model ready on %s" % getattr(backend, "device", "?"),
+                               "تم تحميل الموديل (%s). بدأ التعرف على الكلام…" % getattr(backend, "device", "?"))
                 dur = end - start
                 if dur < 0.2:
                     continue
@@ -342,11 +350,17 @@ class Pipeline:
             vad = speech_regions(samples, 300)
             atomic_write_json(sf, {"fingerprint": spk_fp, "turns": [t.to_dict() for t in turns], "vad": vad})
         n_spk = len({t.speaker for t in turns})
+        if not o.num_speakers and n_spk > 12:        # a film rarely has that many: the automatic count over-split
+            res.warnings.append("Automatic speaker detection found %d speakers, which is probably wrong. Set the number "
+                                "of speakers in Settings and run again, or turn speaker detection off." % n_spk)
+            self._emit("speakers", 0.19, "Check the speaker count",
+                       detail="تنبيه: %d متحدثًا رقم مبالغ فيه غالبًا. ألغِ وحدد «عدد المتحدثين» من الإعدادات." % n_spk)
         self._emit("speakers", 0.19, "Speakers found: %d" % n_spk, detail="%d speakers, %d turns" % (n_spk, len(turns)))
         self._check_cancel()
         # 3) clips and windows
         clips = make_clips(turns, vad, total, opt)
         batches = pack(clips, opt)
+        debuglog.get("pipeline").info("speaker mode: %d turns -> %d clips -> %d windows", len(turns), len(clips), len(batches))
         res.chunks_total = len(batches)
         layout = _fp([[round(c.a, 3), round(c.b, 3)] for c in clips])
         fp = _fp(self._asr_fp(o), "packed-v1", layout)
@@ -364,7 +378,11 @@ class Pipeline:
                         dominant = saved["language"]
                 else:
                     if backend is None:
+                        self._step("asr", 0.2, "loading the speech model", "جارٍ تحميل موديل الكلام…")
                         backend = self.asr_factory()
+                        dev = getattr(backend, "device", "?")
+                        self._step("asr", 0.2, "speech model ready on %s, %d windows" % (dev, len(batches)),
+                                   "تم تحميل الموديل (%s). بدأ التعرف على %d مقطع…" % (dev, len(batches)))
                         if hasattr(backend, "vad_filter"):
                             backend.vad_filter = False          # the speech is already isolated; VAD would only drop short words
                     force = None if o.mixed_languages else (o.source_lang or dominant or None)

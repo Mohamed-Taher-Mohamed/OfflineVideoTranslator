@@ -5,6 +5,7 @@ every error of a background job (FuncThread / JobThread / DubThread), page navig
 every download (URL, redirects, status, size, errors) and every network window opened or blocked.
 It never records media content, transcripts or API keys. Rotating: 3 x 5 MB."""
 import datetime
+import faulthandler
 import logging
 import logging.handlers
 import os
@@ -105,3 +106,28 @@ def failure(where: str, exc: BaseException) -> str:
 
 def now() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+class HangWatch:
+    """If a job reports nothing for `seconds`, write where every thread is standing to logs/hang-stacks.txt.
+
+    A frozen native call (speech model, GPU) raises no error, so this is the only evidence there can be. faulthandler
+    runs its own C thread: it still writes when Python itself is stuck."""
+
+    def __init__(self, seconds: float = 300.0):
+        self.seconds, self.file = seconds, None
+        if _state["path"]:
+            try:
+                self.file = open(Path(_state["path"]).with_name("hang-stacks.txt"), "w", encoding="utf-8")
+            except OSError:
+                pass
+
+    def beat(self) -> None:
+        if self.file:
+            faulthandler.dump_traceback_later(self.seconds, repeat=False, file=self.file)   # re-arms the timer
+
+    def stop(self) -> None:
+        if self.file:
+            faulthandler.cancel_dump_traceback_later()
+            self.file.close()
+            self.file = None
