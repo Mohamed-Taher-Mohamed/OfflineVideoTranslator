@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 from ovt import components, netguard
 from ovt.config import Paths, Settings
 from ovt.errors import CancelledError, MediaError, ModelIntegrityError
+from ovt.gui import main_window
 from ovt.gui.context import Ctx
 from ovt.gui.main_window import MainWindow
 from ovt.gui.setup_dialog import SetupDialog
@@ -127,10 +128,14 @@ def test_setup_dialog_close_button_works(tmp_path):
 
 
 @pytest.mark.parametrize("lang", ["ar", "en"])
-def test_window_fits_a_small_laptop_screen(tmp_path, lang):
+@pytest.mark.parametrize("font_px", [13, 20])          # 20: wider than real Windows fonts; CI there once overflowed
+def test_window_fits_a_small_laptop_screen(tmp_path, lang, font_px, monkeypatch):
     """Reported from Windows: the restored window was about two screens wide and dubbing controls overlapped."""
     app, ctx = _ctx(tmp_path, lambda: (_ for _ in ()).throw(MediaError("none")))
     ctx.settings.ui_language = lang
+    normal = main_window.stylesheet
+    monkeypatch.setattr(main_window, "stylesheet",
+                        lambda theme: normal(theme).replace("font-size:13px", "font-size:%dpx" % font_px))
     w = MainWindow(ctx)
     w.show()
     app.processEvents()
