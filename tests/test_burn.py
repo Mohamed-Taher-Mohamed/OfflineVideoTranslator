@@ -31,7 +31,7 @@ def test_vtt_and_ass_files(tmp_path):
 def _video(tmp_path):
     ff = FFmpeg()
     v = tmp_path / "فيديو 1.mp4"
-    subprocess.run([ff.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:d=3", "-f", "lavfi", "-i",
+    subprocess.run([ff.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=640x360:d=3", "-f", "lavfi", "-i",
                     "sine=d=3", "-c:v", "mpeg4", "-c:a", "aac", "-shortest", "-y", str(v)], check=True)
     return ff, v
 
