@@ -49,17 +49,30 @@ def is_loopback_url(url: str) -> bool:
 def engine_tag(settings) -> str:
     """Goes into the translation-cache fingerprint: switching engine/model never reuses old translations."""
     if getattr(settings, "mt_engine", "nmt") == "llm":
-        return "llm:%s:%s" % (settings.llm_model, PROMPT_VERSION)
+        tag = "llm:%s:%s" % (settings.llm_model, PROMPT_VERSION)
+        style = getattr(settings, "translation_style", "simple")
+        if style != "simple":           # another style is another translation: never reuse the old one
+            tag += ":%s:%s" % (style, getattr(settings, "translation_custom", "") if style == "custom" else "")
+        return tag
     return "nmt"
 
 
-def build_system_prompt(src: str, tgt: str = "ar") -> str:
+STYLES = {
+    "simple": "Modern Standard Arabic (الفصحى المبسطة).",
+    "cinema": "natural cinematic Modern Standard Arabic, as in professionally subtitled films: vivid and fluent.",
+    "literal": "Modern Standard Arabic that stays close to the wording and sentence order of the original while "
+               "remaining correct Arabic.",
+    "dialogue": "natural conversational Arabic: a light, spoken-sounding Modern Standard Arabic with short sentences.",
+}
+
+
+def build_system_prompt(src: str, tgt: str = "ar", style: str = "simple", custom: str = "") -> str:
     mixed = src in ("mixed", "")
     src_name = ("the source language (it may DIFFER from line to line: English, Spanish, Hindi, ...; a line that is "
                 "already Arabic must be kept as it is)") if mixed else _NAMES.get(src, src)
     return (
         "You are an expert audiovisual translator who writes subtitles. Translate the numbered lines (%s) into "
-        "Modern Standard Arabic (الفصحى المبسطة).\n"
+        "%s\n"
         "Rules:\n"
         "- Translate the MEANING, naturally and idiomatically. Never translate word by word. Adapt idioms, slang and "
         "humour to natural Arabic equivalents.\n"
@@ -68,7 +81,9 @@ def build_system_prompt(src: str, tgt: str = "ar") -> str:
         "pronouns, names and sentences that continue in the next line.\n"
         "- Keep proper names, brand names and numbers. Tokens such as XQ1Z are protected terms: copy them unchanged.\n"
         "- Output exactly one line per input line, with the same number, in the form: <number>. <Arabic text>\n"
-        "- Do not merge or split lines. No explanations, notes or extra text." % src_name)
+        "- Do not merge or split lines. No explanations, notes or extra text."
+        % (src_name, STYLES.get(style, STYLES["simple"]))
+        + ("\nThe user's own style instructions: " + custom.strip() if style == "custom" and custom.strip() else ""))
 
 
 def parse_numbered(text: str, n: int) -> Dict[int, str]:
@@ -94,7 +109,9 @@ class LLMTranslator(Translator):
     handles_mixed = True
 
     def __init__(self, base_url: str, model: str, api_key: str = "", allow_cloud: bool = False,
-                 temperature: float = 0.2, timeout: float = 600.0, lines_per_call: int = 8, context_lines: int = 4):
+                 temperature: float = 0.2, timeout: float = 600.0, lines_per_call: int = 8, context_lines: int = 4,
+                 style: str = "simple", custom: str = ""):
+        self.style, self.custom = style, custom
         self.base = base_url.rstrip("/")
         self.model, self.key, self.allow_cloud = model, api_key, allow_cloud
         self.temperature, self.timeout = temperature, timeout
@@ -184,7 +201,7 @@ class LLMTranslator(Translator):
         return res
 
     def translate(self, texts: List[str], src: str, tgt: str) -> List[str]:
-        system = build_system_prompt(src, tgt)
+        system = build_system_prompt(src, tgt, self.style, self.custom)
         out: List[str] = []
         idx = [i for i, t in enumerate(texts) if t.strip()]
         results = {}

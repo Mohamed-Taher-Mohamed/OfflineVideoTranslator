@@ -7,7 +7,7 @@ from typing import List
 
 import re
 
-from PySide6.QtCore import QRectF, QUrl, Qt
+from PySide6.QtCore import QRectF, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QSlider,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QMessageBox)
@@ -91,6 +91,8 @@ class VideoCanvas(QWidget):
 
 
 class PreviewPage(QWidget):
+    moved = Signal(float)          # playback position in seconds
+
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
         self.ctx = ctx
@@ -253,6 +255,33 @@ class PreviewPage(QWidget):
                 self.table.setItem(r, k, QTableWidgetItem(v))
         self.show_cue(None)
 
+    def unload(self):
+        self.video_path = ""
+        if HAVE_MM:
+            self.player.stop()
+            self.player.setSource(QUrl())
+        self.canvas.set_subtitle("", "")
+
+    def embed(self):
+        """Used inside the editor: only the picture, the overlay and the playback controls."""
+        for w in (self.table, self.b_video, self.b_subs, self.b_ext, self.lbl_path, self.lbl_tr, self.lbl_src, self.status):
+            w.hide()
+        self.canvas.setMinimumSize(300, 132)
+        self.layout().setContentsMargins(0, 0, 0, 0)
+
+    def refresh_cues(self, cues):
+        """The editor changed text or times: show it at once, without moving the video."""
+        self.cues = sorted(cues, key=lambda c: c.start)
+        self.starts = [c.start for c in self.cues]
+        self.ends = [c.end for c in self.cues]
+        self.show_cue_overlay(cue_index_at(self.starts, self.ends, self.pos_ms / 1000.0))
+
+    def show_cue_overlay(self, idx):
+        self.cur = idx
+        c = None if idx is None else self.cues[idx]
+        src = c.source_text if c and self.cb_src_overlay.isChecked() else ""
+        self.canvas.set_subtitle(c.text.replace("\n", " ") if c else "", src.replace("\n", " "))
+
     # ---------- playback / sync ----------
     def toggle(self):
         if not HAVE_MM:
@@ -281,6 +310,7 @@ class PreviewPage(QWidget):
         """Called by the player (and directly by tests). Updates slider, clock, subtitle labels and table highlight."""
         self.pos_ms = ms
         sec = ms / 1000.0
+        self.moved.emit(sec)
         if not self._seeking:
             self.slider.blockSignals(True); self.slider.setValue(int(ms)); self.slider.blockSignals(False)
         total = (self.player.duration() / 1000.0) if HAVE_MM else 0
@@ -296,6 +326,9 @@ class PreviewPage(QWidget):
 
     def show_cue(self, idx):
         self.cur = idx
+        if self.table.isHidden() and not self.table.rowCount():
+            self.show_cue_overlay(idx)
+            return
         if idx is None:
             self.lbl_tr.setText(""); self.lbl_src.setText("")
             self.canvas.set_subtitle("", "")

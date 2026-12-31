@@ -69,7 +69,7 @@ def _ensure_background(paths, ff, video: Path, audio_index: int, work: Path, dev
 
 
 def run_dub(paths, project, engine=None, cast: Optional[Dict[str, VoiceSetting]] = None, mode: str = "duck",
-            original_db: Optional[float] = None, out_dir=None, keep_original: bool = True, video=None, export_video: bool = True,
+            original_db: Optional[float] = None, out_dir=None, video_dir=None, keep_original: bool = True, video=None, export_video: bool = True,
             progress: Optional[Callable] = None, cancel: Optional[threading.Event] = None, regenerate=None,
             stems: bool = False, device: str = "cpu", lipsync: bool = False) -> dict:
     if original_db is None:            # separated music/effects stay at full level; the original soundtrack is lowered
@@ -148,7 +148,9 @@ def run_dub(paths, project, engine=None, cast: Optional[Dict[str, VoiceSetting]]
         if progress:
             progress(1, 1, "Writing the video")
         try:
-            outputs["video"] = str(export_with_dub(ff, video, audio_for_video, out_dir, keep_original=keep_original, replace_video=lip_video))
+            movie_dir = Path(video_dir or out_dir)
+            movie_dir.mkdir(parents=True, exist_ok=True)
+            outputs["video"] = str(export_with_dub(ff, video, audio_for_video, movie_dir, keep_original=keep_original, replace_video=lip_video))
         finally:
             if lip_video is not None:
                 Path(lip_video).unlink(missing_ok=True)

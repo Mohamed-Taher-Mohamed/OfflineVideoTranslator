@@ -6,6 +6,7 @@ from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QMessageBox, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
 
+from .notify import notify
 from .flow import FlowLayout
 from .. import netguard
 from ..errors import OfflineViolation
@@ -41,7 +42,7 @@ class LogsPage(QWidget):
         self.view = QPlainTextEdit(); self.view.setReadOnly(True)
         lay.addWidget(self.view, 1)
         self.b_ref.clicked.connect(self.refresh)
-        self.b_diag.clicked.connect(self.run_diag)
+        self.b_diag.clicked.connect(self.check_system)
         self.b_report.clicked.connect(lambda: self.make_report(None))
         self.b_open_rep.clicked.connect(self.open_report_folder)
         self.cb_log.currentIndexChanged.connect(self.switch_log)
@@ -71,9 +72,10 @@ class LogsPage(QWidget):
         self.b_report.setEnabled(False)
         self._rep_stage[0] = ""
         paths, settings, stage = self.ctx.paths, self.ctx.settings, self._rep_stage
+        report_dir = settings.dir_report or None
 
         def work():
-            return str(build_report(paths, settings, allow_net=bool(allow_net), deep=True, progress=lambda n: stage.__setitem__(0, n)))
+            return str(build_report(paths, settings, out_dir=report_dir, allow_net=bool(allow_net), deep=True, progress=lambda n: stage.__setitem__(0, n)))
         self._rep_thread = FuncThread(work)
         self._rep_thread.ok.connect(self._rep_done)
         self._rep_thread.err.connect(self._rep_err)
@@ -88,6 +90,7 @@ class LogsPage(QWidget):
         self.report_path = path
         self.b_report.setEnabled(True); self.b_open_rep.setEnabled(True)
         self.view.setPlainText(self.ctx.t("l_report_done") % path)
+        notify(self, self.ctx.t("n_report_done") % path)
 
     def _rep_err(self, code, msg):
         self._rep_timer.stop(); self._rep_thread = None
@@ -99,14 +102,42 @@ class LogsPage(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.report_path).parent)))
 
     def run_diag(self):
-        from ..diagnostics import format_report, run_diagnostics
-        rep = format_report(run_diagnostics(self.ctx.paths))
-        self.view.setPlainText(rep)
+        from ..diagnostics import run_diagnostics
+        return self.show_diag(run_diagnostics(self.ctx.paths))
+
+    def show_diag(self, checks):
+        from ..diagnostics import format_arabic, format_report
+        english = format_report(checks)
+        arabic = self.ctx.i18n.lang == "ar"
+        self.view.setPlainText(format_arabic(checks) if arabic else english)
         try:
-            (self.ctx.paths.logs / "diagnostics.txt").write_text(rep, encoding="utf-8")
+            (self.ctx.paths.logs / "diagnostics.txt").write_text(format_arabic(checks) + "\n\n" + english, encoding="utf-8")
         except OSError:
             pass
-        return rep
+        return english
+
+    def check_system(self):
+        """The button: loading models takes time, so never on the window's own thread."""
+        from ..diagnostics import run_diagnostics
+        from .workers import FuncThread
+        if getattr(self, "_diag", None) is not None:
+            return
+        paths = self.ctx.paths
+        self.view.setPlainText(self.ctx.t("l_checking"))
+        self._diag = FuncThread(lambda: run_diagnostics(paths))
+
+        def done(checks):
+            self._diag = None
+            self.show_diag(checks)
+            bad = sum(1 for c in checks if not c[1])
+            notify(self, self.ctx.t("l_problems") % bad if bad else self.ctx.t("l_all_ok"), "error" if bad else "ok")
+
+        def failed(*error):
+            self._diag = None
+            self.view.setPlainText(str(error[-1]))
+        self._diag.ok.connect(done)
+        self._diag.err.connect(failed)
+        self._diag.start()
 
     def export_to(self, dest):
         shutil.copyfile(self.file, dest) if self.file.exists() else Path(dest).write_text("", encoding="utf-8")

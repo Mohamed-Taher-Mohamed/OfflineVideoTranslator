@@ -1,16 +1,23 @@
 import os
 import subprocess
 import sys
+import json
 from pathlib import Path
 
 import time
 
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import QHeaderView
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QSystemTrayIcon, QAbstractItemView, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
                                QMessageBox, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget, QPlainTextEdit, QDialog, QLineEdit)
 
+from .notify import notify
+from ..outputs import chosen_folder
+from ..fsutil import atomic_write_text
+from ..burn import save_subtitles
+from .ui import ACCENTS, icon
+from .. import subtitles as sub
 from .flow import FlowLayout
 from ..errors import OVTError
 from ..media import SUPPORTED_EXT
@@ -76,7 +83,7 @@ class HomePage(QWidget):
         lay = QVBoxLayout(self)
         self.btn = {}
         rows = (("add_videos", "remove", "start_all", "pause", "resume", "cancel", "retry"),
-                ("open_folder", "report", "preview_btn", "edit_result", "dub_result", "export_video"))
+                ("open_folder", "report", "preview_btn", "edit_result", "dub_result", "export_video", "save_copy"))
         for keys in rows:                       # two rows: ten buttons do not fit in one line of a normal window
             row = FlowLayout()
             for key in keys:
@@ -99,28 +106,39 @@ class HomePage(QWidget):
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
         hh.setSectionResizeMode(6, QHeaderView.Fixed)
         self.table.setColumnWidth(6, 150)
+        self.table.setAlternatingRowColors(True)
+        self.table.setMinimumHeight(110)
         lay.addWidget(self.table, 1)
 
         self.detail = QGroupBox(t("detail_title"))
-        g = QGridLayout(self.detail)
+        g = QVBoxLayout(self.detail)
         self.cb_track, self.cb_mode, self.cb_sub, self.cb_lang = QComboBox(), QComboBox(), QComboBox(), QComboBox()
         self.btn_subfile = QPushButton(t("choose_file"))
         self.lbl_subfile = QLabel("")
         self.lbl_subfile.setObjectName("hint")
-        for i, (key, w) in enumerate((("audio_track", self.cb_track), ("source_mode", self.cb_mode),
-                                      ("sub_track", self.cb_sub), ("src_lang", self.cb_lang))):
-            g.addWidget(QLabel(t(key)), i // 2, (i % 2) * 2)
-            g.addWidget(w, i // 2, (i % 2) * 2 + 1)
-        g.addWidget(self.btn_subfile, 2, 0)
-        g.addWidget(self.lbl_subfile, 2, 1, 1, 3)
-        g.addWidget(QLabel(t("target_lang")), 3, 0)
-        g.addWidget(QLabel(t("arabic")), 3, 1)
+
+        def field(caption, widget, width):
+            box = QWidget()
+            v = QVBoxLayout(box); v.setContentsMargins(0, 0, 10, 0); v.setSpacing(3)
+            label = QLabel(caption); label.setObjectName("hint")
+            v.addWidget(label); v.addWidget(widget)
+            box.setFixedWidth(width)
+            return box
+        first = FlowLayout()
+        for key, w, width in (("audio_track", self.cb_track, 190), ("source_mode", self.cb_mode, 250),
+                              ("src_lang", self.cb_lang, 180), ("sub_track", self.cb_sub, 180)):
+            first.addWidget(field(t(key), w, width))
         self.ed_from, self.ed_to = QLineEdit(), QLineEdit()
         self.ed_from.setPlaceholderText("0:00"); self.ed_to.setPlaceholderText("—")
-        g.addWidget(QLabel(t("range_from")), 4, 0); g.addWidget(self.ed_from, 4, 1)
-        g.addWidget(QLabel(t("range_to")), 4, 2); g.addWidget(self.ed_to, 4, 3)
-        hint = QLabel(t("range_hint")); hint.setObjectName("hint"); hint.setWordWrap(True)
-        g.addWidget(hint, 5, 0, 1, 4)
+        first.addWidget(field(t("range_from"), self.ed_from, 110))
+        first.addWidget(field(t("range_to"), self.ed_to, 160))
+        first.addWidget(field(t("target_lang"), QLabel(t("arabic")), 90))
+        g.addLayout(first)
+        second = FlowLayout()
+        second.addWidget(self.btn_subfile); second.addWidget(self.lbl_subfile)
+        g.addLayout(second)
+        for w in (self.ed_from, self.ed_to):
+            w.setToolTip(t("range_hint"))
         self.cb_mode.addItem(t("mode_asr"), "asr")
         self.cb_mode.addItem(t("mode_embedded"), "embedded")
         self.cb_mode.addItem(t("mode_file"), "file")
@@ -140,11 +158,13 @@ class HomePage(QWidget):
         st.addWidget(QLabel(t("overall")))
         st.addWidget(self.overall, 1)
         lay.addLayout(st)
-        lay.addWidget(self.lbl_stage)
-        lay.addWidget(self.lbl_info)
-        lay.addWidget(QLabel(t("live_title")))
+        now = QHBoxLayout()                 # current step and timing share one line with the live-text caption
+        now.addWidget(QLabel(t("live_title")), 2)
+        now.addWidget(self.lbl_stage, 1)
+        now.addWidget(self.lbl_info)
+        lay.addLayout(now)
         self.live = QPlainTextEdit(); self.live.setReadOnly(True); self.live.setMaximumBlockCount(500)
-        self.live.setMaximumHeight(130)
+        self.live.setMaximumHeight(100); self.live.setMinimumHeight(60); self.live.setPlaceholderText(t("drop_hint"))
         lay.addWidget(self.live)
 
         self.btn["add_videos"].clicked.connect(self.pick_files)
@@ -160,6 +180,7 @@ class HomePage(QWidget):
         self.btn["dub_result"].clicked.connect(self.dub_selected)
         self.btn["preview_btn"].clicked.connect(self.preview_selected)
         self.btn["export_video"].clicked.connect(self.export_selected)
+        self.btn["save_copy"].clicked.connect(self.save_copy_dialog)
         self.table.itemSelectionChanged.connect(self.on_select)
         self.cb_track.currentIndexChanged.connect(self.store_detail)
         self.cb_mode.currentIndexChanged.connect(self.store_detail)
@@ -278,6 +299,7 @@ class HomePage(QWidget):
         b["report"].setEnabled(it is not None and it.result is not None)
         b["preview_btn"].setEnabled(it is not None and it.result is not None and ("project" in it.result.outputs or "srt" in it.result.outputs))
         b["export_video"].setEnabled(not busy and it is not None and it.result is not None and "srt" in it.result.outputs)
+        b["save_copy"].setEnabled(it is not None and it.result is not None and "srt" in it.result.outputs)
         b["edit_result"].setEnabled(it is not None and it.result is not None and "project" in it.result.outputs)
         b["dub_result"].setEnabled(it is not None and it.result is not None and "project" in it.result.outputs)
 
@@ -365,7 +387,8 @@ class HomePage(QWidget):
     def build_options(self, it: QueueItem) -> JobOptions:
         s = self.ctx.settings
         return JobOptions(
-            input_path=it.path, out_dir=s.output_dir,
+            input_path=it.path, out_dir=s.output_dir, subs_dir=chosen_folder(s, "subs"),
+            project_dir=chosen_folder(s, "project"),
             audio_track=it.audio_track, source_lang=it.src_lang, target_lang="ar", asr_model_id=s.asr_model_id,
             mt_model_id=s.mt_model_id, source_mode=it.source_mode, subtitle_track=it.subtitle_track,
             subtitle_file=it.subtitle_file, chunk_seconds=s.chunk_seconds, glossary_path=s.glossary_path,
@@ -403,8 +426,11 @@ class HomePage(QWidget):
     def run_next(self):
         nxt = next((i for i in self.ctx.items if i.status == "queued"), None)
         if nxt is None:
+            worked = self.current is not None
             self.thread, self.current = None, None
             self.update_buttons()
+            if worked and self.ctx.settings.notify_done and not self.stop_reason:
+                self.notify_finished()
             return
         problem = self.preflight(nxt)
         if problem:
@@ -470,11 +496,14 @@ class HomePage(QWidget):
         it.result, it.progress = res, 1.0
         it.detected_lang = res.source_language
         it.status = "nospeech" if res.no_speech else "done"
+        notify(self, self.ctx.t("n_job_done") % (Path(it.path).name, res.outputs.get("srt", "")),
+               "info" if res.no_speech else "ok")
 
     def on_failed(self, code, msg):
         it = self.current
         it.status, it.error = "error", msg
         self.log_error(code, msg)
+        notify(self, "%s\n%s" % (Path(it.path).name, msg), "error")
 
     def on_cancelled(self):
         it = self.current
@@ -488,6 +517,48 @@ class HomePage(QWidget):
         if self.stop_reason == "pause":
             return
         self.run_next()
+
+    def notify_finished(self):
+        done = sum(1 for i in self.ctx.items if i.status == "done")
+        failed = sum(1 for i in self.ctx.items if i.status == "error")
+        text = self.ctx.t("finished_msg") % (done, failed)
+        self.status_message.emit(text)
+        if done + failed > 1:                     # a single job already announced itself
+            notify(self, text, "error" if failed else "ok")
+
+    def save_copy(self, dest) -> str:
+        """Save the (edited) translation wherever the user says; the format follows the extension."""
+        outputs = self.selected().result.outputs
+        dest = Path(dest)
+        ext = dest.suffix.lower()
+        if ext not in (".srt", ".vtt", ".ass", ".txt"):
+            dest, ext = dest.with_name(dest.name + ".srt"), ".srt"
+        cues = sub.load_subtitles(self.current_subtitles(outputs))
+        if ext == ".srt":
+            sub.write_srt(cues, dest, self.ctx.settings.utf8_bom, self.ctx.settings.rtl_marks)
+        elif ext == ".txt":
+            atomic_write_text(dest, "\n".join(c.text.replace("\n", " ") for c in cues) + "\n")
+        else:
+            problems = save_subtitles(dest, cues)
+            if problems:
+                raise OVTError("; ".join(problems[:3]))
+        return str(dest)
+
+    def save_copy_dialog(self):
+        it = self.selected()
+        if it is None or it.result is None or "srt" not in it.result.outputs:
+            return
+        start = chosen_folder(self.ctx.settings, "subs") or str(Path(it.path).parent)
+        f, _ = QFileDialog.getSaveFileName(self, self.ctx.t("save_copy"), str(Path(start) / (Path(it.path).stem + ".ar.srt")),
+                                           "SRT (*.srt);;WebVTT (*.vtt);;ASS (*.ass);;Text (*.txt)")
+        if not f:
+            return
+        try:
+            out = self.save_copy(f)
+        except (OSError, ValueError, OVTError) as e:
+            notify(self, str(e), "error")
+            return
+        notify(self, "%s\n%s" % (self.ctx.t("e_saved"), out))
 
     def log_error(self, code, msg):
         import datetime
@@ -548,6 +619,22 @@ class HomePage(QWidget):
         if it and it.result and "project" in it.result.outputs:
             self.open_in_editor.emit(it.result.outputs["project"])
 
+    def current_subtitles(self, outputs) -> str:
+        """The SRT written by the job, or a fresh one if the project was edited afterwards."""
+        self.window().flush_edits()
+        try:
+            project = json.loads(Path(outputs["project"]).read_text(encoding="utf-8"))
+            if not project.get("edited"):
+                return outputs["srt"]
+            cues = sorted((sub.Cue.from_dict(c) for c in project["cues"]), key=lambda c: c.start)
+            path = self.ctx.paths.temp / "edited-export.ar.srt"
+            o = project.get("options") or {}          # same line wrapping as the job that made it
+            sub.write_srt(sub.reflow(cues, int(o.get("max_chars", 42)), int(o.get("max_lines", 2))), path,
+                          bool(o.get("bom")), bool(o.get("rtl_marks")))
+            return str(path)
+        except (OSError, KeyError, ValueError, TypeError):
+            return outputs["srt"]
+
     def export_selected(self):
         it = self.selected()
         if not it or not it.result or "srt" not in it.result.outputs or getattr(self, "_export", None):
@@ -560,12 +647,14 @@ class HomePage(QWidget):
             self.status_message.emit(str(e))
             return
         self.status_message.emit(self.ctx.t("m_working"))
-        self._export = FuncThread(lambda: export_with_subtitles(ff, it.path, it.result.outputs["srt"], self.ctx.settings.output_dir or None))
+        srt = self.current_subtitles(it.result.outputs)
+        self._export = FuncThread(lambda: export_with_subtitles(ff, it.path, srt, chosen_folder(self.ctx.settings, "video") or None))
 
         def ok(path):
             self._export = None
             it.result.outputs["video"] = str(path)
             self.status_message.emit("%s: %s" % (self.ctx.t("export_ok"), path))
+            notify(self, "%s\n%s" % (self.ctx.t("export_ok"), path))
 
         def err(code, msg):
             self._export = None

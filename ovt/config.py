@@ -75,6 +75,14 @@ class Settings:
     llm_base_url: str = "http://127.0.0.1:11434/v1"
     llm_model: str = ""
     llm_api_key: str = ""
+    translation_style: str = "simple"    # AI engine only: simple / cinema / literal / dialogue / custom
+    translation_custom: str = ""
+    notify_done: bool = True
+    dir_subs: str = ""                   # per kind of result; "" = output_dir, else next to the video
+    dir_project: str = ""
+    dir_video: str = ""
+    dir_audio: str = ""
+    dir_report: str = ""                 # "" = <program>/diagnostics
     llm_cloud_ok: bool = False           # explicit consent to send subtitle TEXT to a non-local server
 
     @classmethod

@@ -10,6 +10,8 @@ import json
 import re
 from pathlib import Path
 
+from .errors import OVTError
+
 
 class Glossary:
     def __init__(self, keep=None, mapping=None):
@@ -20,8 +22,11 @@ class Glossary:
     def load(cls, path):
         if not path:
             return cls()
-        d = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-        return cls(d.get("keep"), d.get("map"))
+        try:
+            d = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+            return cls(d.get("keep"), d.get("map"))
+        except (OSError, ValueError, AttributeError, TypeError) as e:
+            raise OVTError("The glossary file cannot be read (%s): %s" % (path, e)) from e
 
     def fingerprint(self) -> str:
         blob = json.dumps({"k": sorted(self.keep), "m": sorted(self.map.items())}, ensure_ascii=False)

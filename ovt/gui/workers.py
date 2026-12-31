@@ -9,7 +9,28 @@ from ..errors import CancelledError, OVTError
 _log = debuglog.get("jobs")
 
 
-class JobThread(QThread):
+class TrackedThread(QThread):
+    """Qt aborts the whole program if a running QThread object is destroyed: a page dropping `self.job` from the
+    result handler, or closing the window, was enough. Every worker is kept here until it has really finished."""
+    _live = set()
+
+    def start(self, *args):
+        TrackedThread._live.difference_update([t for t in TrackedThread._live if t.isFinished()])
+        TrackedThread._live.add(self)
+        super().start(*args)
+
+    @classmethod
+    def stop_all(cls, timeout_ms: int = 8000) -> bool:
+        """Ask every running worker to stop and wait. False if one is still busy."""
+        running = [t for t in cls._live if t.isRunning()]
+        for t in running:
+            event = getattr(t, "cancel_event", None) or getattr(t, "cancel", None)
+            if hasattr(event, "set"):
+                event.set()
+        return all([t.wait(timeout_ms) for t in running])
+
+
+class JobThread(TrackedThread):
     progress = Signal(object)          # ovt.pipeline.Progress
     done = Signal(object)              # ovt.pipeline.JobResult
     failed = Signal(str, str)          # code, message
@@ -55,7 +76,7 @@ class JobThread(QThread):
             watch.stop()
 
 
-class FuncThread(QThread):
+class FuncThread(TrackedThread):
     """Run any callable (model import / verify / download) off the GUI thread."""
     ok = Signal(object)
     err = Signal(str, str)
@@ -108,17 +129,18 @@ class DownloadThread(FuncThread):
         self.finished.connect(lambda: bar.setVisible(False))
 
 
-class DubThread(QThread):
+class DubThread(TrackedThread):
     """Runs the whole dubbing job (voices -> mix -> new video) off the GUI thread."""
     progress = Signal(int, int, str)
     done = Signal(object)
     failed = Signal(str, str)
     cancelled = Signal()
 
-    def __init__(self, paths, project, engine, cast, mode, keep_original, export_video, out_dir=None, regenerate=None, stems=False, original_db=-18.0, device="cpu", lipsync=False, parent=None):
+    def __init__(self, paths, project, engine, cast, mode, keep_original, export_video, out_dir=None, regenerate=None, stems=False, original_db=-18.0, device="cpu", lipsync=False, parent=None, video_dir=None):
         super().__init__(parent)
         self.args = dict(paths=paths, project=project, engine=engine, cast=cast, mode=mode, keep_original=keep_original,
-                         export_video=export_video, out_dir=out_dir, regenerate=regenerate, stems=stems, original_db=original_db, device=device, lipsync=lipsync)
+                         export_video=export_video, out_dir=out_dir, regenerate=regenerate, stems=stems, original_db=original_db, device=device, lipsync=lipsync,
+                         video_dir=video_dir)
         self.cancel_event = threading.Event()
 
     def request_cancel(self):

@@ -2,6 +2,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QMenu, QFileDialog, QProgressBar, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget, QAbstractItemView)
 
+from .notify import notify
 from .flow import FlowLayout
 from .. import downloader, netguard
 from .i18n import LANG_NAMES
@@ -84,6 +85,7 @@ class ModelsPage(QWidget):
         self.job.start()
 
     def on_err(self, code, msg):
+        notify(self, msg, "error")
         self.job = None
         self.status.setText("[%s] %s" % (code, msg))
         QMessageBox.warning(self, "Error", msg)
@@ -175,7 +177,7 @@ class ModelsPage(QWidget):
         self.status.setText(self.ctx.t("m_working"))
         self.job = DownloadThread(fn)
         self.job.watch(self.dl_bar)
-        self.job.ok.connect(lambda r: (setattr(self, "job", None), on_ok(r)))
+        self.job.ok.connect(lambda r: (setattr(self, "job", None), on_ok(r), notify(self, self.status.text())))
         self.job.err.connect(self.on_err)
         self.job.start()
 

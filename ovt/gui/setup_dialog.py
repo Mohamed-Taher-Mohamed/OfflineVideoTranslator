@@ -1,16 +1,17 @@
 """First-run / "missing components" window: nothing is downloaded before the button that says so is pressed."""
 import threading
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (QCheckBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QVBoxLayout)
 
 from .. import debuglog
 from ..components import components
 from ..errors import CancelledError
+from .workers import TrackedThread
 
 
-class SetupThread(QThread):
+class SetupThread(TrackedThread):
     started_item = Signal(int)
     amount = Signal(int, object, object)      # row, bytes done, bytes total (object: may exceed 32 bits)
     finished_item = Signal(int, str)          # row, "" = ok, "cancelled", or the error text
@@ -94,7 +95,7 @@ class SetupDialog(QDialog):
         for r, _ in jobs:
             self.states[r].setText(self.ctx.t("setup_waiting"))
         self.b_start.setEnabled(False); self.b_cancel.setEnabled(True)
-        self.thread = SetupThread(jobs, self)
+        self.thread = SetupThread(jobs)
         self.thread.started_item.connect(lambda r: self.states[r].setText(self.ctx.t("setup_connecting")))
         self.thread.amount.connect(self.on_amount)
         self.thread.finished_item.connect(self.on_item)

@@ -1,7 +1,7 @@
 import sys
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QHBoxLayout, QScrollArea, QLabel, QListWidget, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import QApplication, QFrame, QListWidgetItem, QHBoxLayout, QScrollArea, QLabel, QListWidget, QMainWindow, QMessageBox, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import netguard
 from .context import Ctx
@@ -13,20 +13,13 @@ from .pages_misc import LogsPage, PrivacyPage
 from .pages_models import ModelsPage
 from .pages_preview import PreviewPage
 from .pages_settings import SettingsPage
+from .workers import TrackedThread
+from .notify import Notifier
 from .theme import palette, stylesheet
+from .ui import ACCENTS, PageHeader, icon, polish
 
 NAV = [("nav_home", HomePage), ("nav_editor", EditorPage), ("nav_preview", PreviewPage), ("nav_models", ModelsPage), ("nav_settings", SettingsPage),
        ("nav_logs", LogsPage), ("nav_privacy", PrivacyPage), ("nav_dubbing", DubbingPage)]
-
-
-def compact(page):
-    """Fonts differ between PCs (wider on Windows): long list entries and long captions must not set the page width."""
-    for combo in page.findChildren(QComboBox):
-        combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        combo.setMinimumContentsLength(8)
-    for label in page.findChildren(QLabel):
-        if len(label.text()) > 20:
-            label.setWordWrap(True)
 
 
 class PageStack(QStackedWidget):
@@ -50,6 +43,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.ctx = ctx
         self.resize(1180, 760)
+        self.notifier = Notifier(self, ctx)
         self.build()
 
     def build(self):
@@ -63,18 +57,20 @@ class MainWindow(QMainWindow):
         root = QWidget()
         h = QHBoxLayout(root)
         h.setContentsMargins(0, 0, 0, 0)
-        self.nav = QListWidget(); self.nav.setObjectName("nav"); self.nav.setFixedWidth(190)
+        self.nav = QListWidget(); self.nav.setObjectName("nav"); self.nav.setFixedWidth(200); self.nav.setIconSize(QSize(22, 22))
         self.stack = PageStack()
         self.pages = {}
         for key, cls in NAV:
-            self.nav.addItem(ctx.t(key))
+            self.nav.addItem(QListWidgetItem(icon(key, ACCENTS[key]), ctx.t(key)))
             page = cls(ctx)
             self.pages[key] = page
-            compact(page)
+            polish(page)
             self.stack.addWidget(page)
         right = QVBoxLayout()
         self.banner = QLabel()
         right.addWidget(self.banner)
+        self.header = PageHeader()
+        right.addWidget(self.header)
         scroll = self.scroll = QScrollArea()         # a small screen scrolls instead of squeezing controls together
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -104,6 +100,7 @@ class MainWindow(QMainWindow):
         self.stack.updateGeometry()
         self.scroll.verticalScrollBar().setValue(0)
         key = NAV[row][0]
+        self.header.set(key, self.ctx.t(key), self.ctx.t("sub_" + key))
         if key in ("nav_editor", "nav_dubbing"):
             self.pages[key].reload_if_changed()
         if key == "nav_settings":
@@ -126,6 +123,11 @@ class MainWindow(QMainWindow):
     def open_preview(self, video, subs):
         self.pages["nav_preview"].open_preview(video, subs)
         self.nav.setCurrentRow([k for k, _ in NAV].index("nav_preview"))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "notifier"):
+            self.notifier.place()
 
     def open_setup(self):
         from .setup_dialog import SetupDialog
@@ -177,4 +179,5 @@ class MainWindow(QMainWindow):
         if home.thread:
             home.stop_current("pause")
             home.thread.wait(5000)
+        TrackedThread.stop_all()
         e.accept()

@@ -134,11 +134,126 @@ def run_diagnostics(paths) -> List[Check]:
         return "speech: %s | translation: %s" % (", ".join(asr), ", ".join(mt))
     out.append(_try("models installed", models))
 
+    from .config import Settings
+    from .models import ModelManager
+    settings, mm = Settings.load(paths), ModelManager(paths)
+
+    def program_path():
+        folder = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else str(paths.home)
+        if sys.platform == "win32" and len(folder) > 120:
+            raise RuntimeError("the program folder path is %d characters long; Windows fails to load libraries. "
+                               "Move it to a short path" % len(folder))
+        return "%d characters" % len(folder)
+    out.append(_try("program folder path", program_path))
+
+    def video_tools():
+        from .media import FFmpeg
+        ff = FFmpeg(paths.engines)
+        filters = subprocess.run([ff.ffmpeg, "-hide_banner", "-filters"], capture_output=True, timeout=60).stdout.decode("utf-8", "replace")
+        if " ass " not in filters:
+            raise RuntimeError("this FFmpeg cannot burn subtitles (no libass)")
+        return "burned-in subtitles available"
+    out.append(_try("subtitle burning", video_tools))
+
+    def model_files():
+        bad = []
+        for m in mm.list():
+            problems = mm.verify(m["kind"], m["id"], full=False)
+            if problems:
+                bad.append("%s: %s" % (m["id"], problems[0]))
+        if bad:
+            raise RuntimeError("; ".join(bad)[:220])
+        return "%d installed, files complete" % len(mm.list())
+    out.append(_try("model files", model_files))
+
+    def translation():
+        if settings.mt_engine == "llm":
+            return "skipped: the AI server is selected (use 'test connection' in Settings)"
+        if not mm.list("mt"):
+            return "skipped: no translation model installed"
+        from .cli import build_pipeline
+        from .pipeline import JobOptions
+        translator = build_pipeline(paths, settings, JobOptions(input_path="", mt_model_id=settings.mt_model_id)).translator_factory()
+        try:
+            text = translator.translate(["Good morning, how are you?"], "en", "ar")[0]
+        finally:
+            translator.close()
+        if not any("\u0621" <= c <= "\u064a" for c in text):
+            raise RuntimeError("the translation is not Arabic: %r" % text[:60])
+        return "en -> ar works: %s" % text[:50]
+    out.append(_try("translation test", translation))
+
+    def speech():
+        if not mm.list("asr"):
+            return "skipped: no speech model installed"
+        from .cli import build_pipeline
+        from .pipeline import JobOptions
+        model = settings.asr_model_id or mm.list("asr")[0]["id"]
+        backend = build_pipeline(paths, settings, JobOptions(input_path="", asr_model_id=model)).asr_factory()
+        return "%s loads on %s" % (model, getattr(backend, "device", "cpu"))
+    out.append(_try("speech model loads", speech))
+
+    def voice():
+        if not mm.list("tts"):
+            return "skipped: no Arabic voice installed"
+        from .dubbing.engines.multi import default_engine
+        engine = default_engine(paths, mm)
+        voices = engine.voices()
+        if not voices:
+            raise RuntimeError("a voice is installed but none can be loaded")
+        samples = engine.synthesize("مرحبا", voices[0].id)
+        if not len(samples) or float(abs(samples).max()) < 0.01:
+            raise RuntimeError("the voice produced silence")
+        return "%d voices; test sentence spoken" % len(voices)
+    out.append(_try("Arabic voice test", voice))
+
+    def destinations():
+        from .outputs import KINDS, chosen_folder
+        for kind in KINDS:
+            d = chosen_folder(settings, kind)
+            if d:
+                probe = Path(d) / ".ovt_write_test"
+                Path(d).mkdir(parents=True, exist_ok=True)
+                probe.write_text("x", encoding="utf-8"); probe.unlink()
+        return "chosen save folders are writable"
+    out.append(_try("save folders", destinations))
+
     def disk():
         free = shutil.disk_usage(str(paths.home)).free
         return "%.1f GB free where the program lives" % (free / 2**30)
     out.append(_try("disk space", disk))
     return out
+
+
+# check name -> (Arabic title, what the user can do when it fails)
+ADVICE = {
+    "writable folders": ("الكتابة في فولدرات البرنامج", "انقل البرنامج خارج Program Files أو القرص المحمي."),
+    "arabic paths": ("الأسماء العربية", "جرّب فولدر باسم إنجليزي."),
+    "ffmpeg/ffprobe": ("FFmpeg (قراءة الفيديو)", "من «إدارة النماذج» اضغط «تحميل المكونات الناقصة»."),
+    "sentencepiece (tokenizer)": ("مكتبة الترجمة", "انقل البرنامج إلى مسار قصير مثل C:\\OVT، وثبّت Visual C++ Redistributable."),
+    "offline guard": ("وضع Offline", "أرسل التقرير الكامل."),
+    "models installed": ("النماذج الأساسية", "حمّل نموذج كلام ونموذج ترجمة من «إدارة النماذج»."),
+    "disk space": ("مساحة القرص", "فرّغ مساحة على القرص."),
+    "program folder path": ("طول مسار البرنامج", "اقفل البرنامج وانقل فولدره كله إلى C:\\OVT."),
+    "subtitle burning": ("حرق الترجمة في الفيديو", "احذف مجلد engines ثم حمّل FFmpeg من «تحميل المكونات الناقصة»."),
+    "model files": ("سلامة ملفات النماذج", "احذف النموذج المذكور وحمّله من جديد."),
+    "translation test": ("تجربة ترجمة حقيقية", "راجع طول مسار البرنامج، أو أعد تحميل نموذج الترجمة."),
+    "speech model loads": ("تحميل نموذج الكلام", "اختر نموذجًا أصغر (whisper-small)، أو أعد تحميله."),
+    "Arabic voice test": ("تجربة صوت عربي", "احذف الصوت وحمّله من جديد."),
+    "save folders": ("أماكن الحفظ", "غيّر المجلد من «الإعدادات ← أماكن حفظ الملفات»."),
+}
+
+
+def format_arabic(checks: List[Check]) -> str:
+    bad = [c for c in checks if not c[1]]
+    lines = ["وُجدت %d مشكلة — تظهر أولًا" % len(bad) if bad else "كل الفحوص سليمة", ""]
+    for name, ok, detail in bad + [c for c in checks if c[1]]:
+        title, advice = ADVICE.get(name, (name, ""))
+        lines.append("%s %s" % ("✔" if ok else "✖", title))
+        if not ok:
+            lines.append("    الحل: %s" % advice)
+            lines.append("    التفاصيل: %s" % detail)
+    return "\n".join(lines)
 
 
 def format_report(checks: List[Check]) -> str:

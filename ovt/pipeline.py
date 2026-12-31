@@ -34,6 +34,8 @@ from .translate.service import translate_cues
 class JobOptions:
     input_path: str
     out_dir: str = ""                  # "" = same folder as the video (originals are never modified)
+    subs_dir: str = ""                 # "" = out_dir
+    project_dir: str = ""              # "" = out_dir
     audio_track: int = 0
     source_lang: str = ""              # "" = auto
     target_lang: str = "ar"
@@ -164,6 +166,7 @@ class Pipeline:
         glossary = Glossary.load(o.glossary_path)
 
         if o.source_mode == "asr":
+            self._check_translator_loads(o)
             if o.detect_speakers:
                 segs, lang = self._stage_speaker_asr(o, info, jdir, res)
             else:
@@ -191,6 +194,23 @@ class Pipeline:
         res.seconds = time.time() - self._t0
         self._emit("done", 1.0, "Done")
         return res
+
+    def _check_translator_loads(self, o):
+        """Fail in seconds, not after half an hour of speech recognition, when the translation engine cannot load."""
+        if o.source_lang and o.source_lang == o.target_lang and not o.mixed_languages:
+            return                                             # nothing will be translated
+        try:
+            translator = self.translator_factory()
+        except OVTError:
+            return                       # "no model installed" and the like keep being reported where they were
+        try:
+            errors = getattr(translator, "load_errors", None)
+            if errors and not getattr(translator, "argos", None) and not getattr(translator, "nllb", None):
+                raise OVTError("The translation model cannot be loaded, so nothing was started: %s\n"
+                               "If it says the file name is too long, move the program folder to a short path such as "
+                               "C:\\OVT." % "; ".join(errors))
+        finally:
+            translator.close()
 
     # ---- ASR ----
     def _asr_fp(self, o: JobOptions) -> str:
@@ -518,24 +538,27 @@ class Pipeline:
 
     def _stage_write(self, o, src_path, out_dir, cues, res, info):
         self._emit("write", 0.96, "Writing files")
+        subs_dir, project_dir = (Path(d) if d else out_dir for d in (o.subs_dir, o.project_dir))
+        for d in (subs_dir, project_dir):
+            d.mkdir(parents=True, exist_ok=True)
         sub.fix_timing(cues, o.min_cue_seconds)
         final = sub.reflow(cues, o.max_chars, o.max_lines)
         final = sub.fix_timing(final, 0.3)
         if o.speaker_labels == "label":
             self._label_speakers(final)
-        srt = self._target(out_dir, src_path, ".%s.srt" % o.target_lang, o)
+        srt = self._target(subs_dir, src_path, ".%s.srt" % o.target_lang, o)
         sub.write_srt(final, srt, o.bom, o.rtl_marks)
         res.outputs["srt"] = str(srt)
         if o.write_txt:
-            p = self._target(out_dir, src_path, ".transcript.txt", o)
+            p = self._target(subs_dir, src_path, ".transcript.txt", o)
             atomic_write_text(p, sub.to_txt(cues))
             res.outputs["txt"] = str(p)
         if o.write_source_srt:
             src_cues = [sub.Cue(c.start, c.end, c.source_text) for c in cues]
-            p = self._target(out_dir, src_path, ".source.srt", o)
+            p = self._target(subs_dir, src_path, ".source.srt", o)
             sub.write_srt(sub.fix_timing(src_cues, o.min_cue_seconds), p, o.bom)
             res.outputs["source_srt"] = str(p)
-        proj = self._target(out_dir, src_path, ".ovtproject.json", o)
+        proj = self._target(project_dir, src_path, ".ovtproject.json", o)
         atomic_write_json(proj, {"ovt_version": __version__, "source_file": src_path.name,
                                  "source_path": str(src_path.resolve()), "range": [o.range_start, o.range_end], "source_language": res.source_language, "target_language": o.target_lang,
                                  "options": asdict(o), "warnings": res.warnings,

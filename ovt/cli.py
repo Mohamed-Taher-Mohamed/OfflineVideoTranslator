@@ -36,7 +36,8 @@ def build_pipeline(paths, settings, opts: JobOptions, progress=None, cancel=None
     def mt_factory():
         if settings.mt_engine == "llm":
             from .translate.llm_backend import LLMTranslator
-            return LLMTranslator(settings.llm_base_url, settings.llm_model, settings.llm_api_key, settings.llm_cloud_ok)
+            return LLMTranslator(settings.llm_base_url, settings.llm_model, settings.llm_api_key, settings.llm_cloud_ok,
+                                 style=settings.translation_style, custom=settings.translation_custom)
         from .translate.ct2_backend import CT2Translator
         pk = []
         for m in mm.list("mt"):

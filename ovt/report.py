@@ -147,6 +147,10 @@ def sec_system(c):
     L.append("RAM: %s" % ("%.1f GB" % ram if ram else "unknown"))
     if ram and ram < 6:
         st = WARN; L.append("WARNING: less than 6 GB RAM; large speech models and Chatterbox may fail to load.")
+    folder = os.path.dirname(sys.executable) if frozen else str(c.paths.home)
+    L.append("program folder path: %d characters" % len(folder))
+    if sys.platform == "win32" and len(folder) > 120:
+        st = WARN; L.append("WARNING: the program folder path is too long for Windows; libraries fail to load. Move it to a short path.")
     for label, p in (("program folder", c.paths.home), ("temp", c.paths.temp)):
         try:
             u = shutil.disk_usage(str(p if Path(p).exists() else Path(p).anchor or "."))

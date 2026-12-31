@@ -3,11 +3,13 @@ import os
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt, QUrl
+from PySide6.QtCore import QItemSelectionModel, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QScrollArea, QInputDialog, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QScrollArea, QInputDialog, QCheckBox, QGroupBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from .notify import notify
+from .ui import Columns
 from .flow import FlowLayout, RowTable
 from .. import downloader
 from ..dubbing.engines.multi import default_engine
@@ -40,8 +42,6 @@ class DubbingPage(QWidget):
         self.last_dir = None
         t = ctx.t
         lay = QVBoxLayout(self)
-        h = QLabel(t("dub_title")); h.setStyleSheet("font-size:18px;font-weight:bold;")
-        lay.addWidget(h)
         self.voice_note = QLabel(); self.voice_note.setWordWrap(True); self.voice_note.setObjectName("hint")
         lay.addWidget(self.voice_note)
         self.dl_bar = QProgressBar(); self.dl_bar.setVisible(False)
@@ -51,10 +51,13 @@ class DubbingPage(QWidget):
         self.lbl_proj = QLabel(t("dub_no_project")); self.lbl_proj.setWordWrap(True)
         row.addWidget(self.b_open); row.addWidget(self.b_dl); row.addWidget(self.lbl_proj)
         lay.addLayout(row)
-        self.table = QTableWidget(0, 4); self.table.setMinimumHeight(130)
+        self.table = QTableWidget(0, 4); self.table.setMinimumHeight(150)
         self.table.setHorizontalHeaderLabels([t("dub_col_speaker"), t("dub_col_cues"), t("dub_col_voice"), t("dub_col_speed")])
         self.table.horizontalHeader().setStretchLastSection(True)
-        lay.addWidget(self.table, 1)
+        upper = Columns(breakpoint=820)
+        cast = QGroupBox(t("dub_cast_title")); cv = QVBoxLayout(cast); cv.addWidget(self.table)
+        upper.add(cast, 3)
+        lay.addWidget(upper)
         zrow = QHBoxLayout()
         zrow.addWidget(QLabel(t("dub_timeline")))
         self.b_zin, self.b_zout = QPushButton("+"), QPushButton("−")
@@ -75,7 +78,23 @@ class DubbingPage(QWidget):
         self.cue_table.setHorizontalHeaderLabels(["#", t("dub_col_time"), t("dub_col_speaker"), t("dub_col_text"), t("dub_col_shift"),
                                                   t("dub_col_voice1"), t("dub_col_speed1"), t("dub_col_perf")])
         self.cue_table.horizontalHeader().setStretchLastSection(True)
+        self.cue_table.setAlternatingRowColors(True)
+        self.cue_table.horizontalHeader().setMinimumSectionSize(110)
+        self.cue_table.setColumnWidth(3, 280)
         self.cue_table.setSelectionBehavior(QTableWidget.SelectRows)
+        bulk = FlowLayout()
+        self.cb_filter, self.cb_bulk_voice, self.cb_bulk_spk = QComboBox(), QComboBox(), QComboBox()
+        self.cb_bulk_spk.setEditable(True)
+        self.b_bulk_voice, self.b_bulk_spk = QPushButton(t("dub_apply_voice")), QPushButton(t("dub_apply_spk"))
+        self.b_select_shown = QPushButton(t("dub_select_shown"))
+        for w in (QLabel(t("dub_show")), self.cb_filter, self.b_select_shown, self.cb_bulk_voice, self.b_bulk_voice,
+                  self.cb_bulk_spk, self.b_bulk_spk):
+            bulk.addWidget(w)
+        lay.addLayout(bulk)
+        self.cb_filter.currentIndexChanged.connect(self.apply_filter)
+        self.b_select_shown.clicked.connect(self.select_shown)
+        self.b_bulk_voice.clicked.connect(lambda: self.set_voice_for_selected(self.cb_bulk_voice.currentData()))
+        self.b_bulk_spk.clicked.connect(lambda: self.set_speaker_for_selected(self.cb_bulk_spk.currentText()))
         lay.addWidget(self.cue_table, 2)
         crow = FlowLayout()
         self.b_listen, self.b_regen, self.b_save = QPushButton(t("dub_listen")), QPushButton(t("dub_regen")), QPushButton(t("dub_save_edits"))
@@ -89,11 +108,13 @@ class DubbingPage(QWidget):
         for b in (self.b_listen, self.b_orig, self.b_regen, self.b_merge, self.b_split, self.b_addref, self.b_clone, self.b_save, self.b_play_result):
             crow.addWidget(b)
         lay.addLayout(crow)
+        mix = QGroupBox(t("dub_mix_title")); mv = QVBoxLayout(mix)
         opt = FlowLayout()
         opt.addWidget(QLabel(t("dub_mode")))
         self.cb_mode = QComboBox()
         for code, key in MODES:
             self.cb_mode.addItem(t(key), code)
+        self.cb_mode.setMinimumWidth(240)
         opt.addWidget(self.cb_mode)
         self.cb_mode.currentIndexChanged.connect(self.on_mode_changed)
         self.ck_keep = QCheckBox(t("dub_keep_tracks")); self.ck_keep.setChecked(True)
@@ -103,8 +124,11 @@ class DubbingPage(QWidget):
         self.sp_db = QDoubleSpinBox(); self.sp_db.setRange(-60.0, 0.0); self.sp_db.setSingleStep(1.0); self.sp_db.setValue(-18.0)
         self.sp_db.setSuffix(" dB")
         opt.addWidget(self.sp_db)
-        opt.addWidget(self.ck_keep); opt.addWidget(self.ck_video); opt.addWidget(self.ck_stems); opt.addWidget(self.ck_lip)
-        lay.addLayout(opt)
+        mv.addLayout(opt)
+        for box in (self.ck_keep, self.ck_video, self.ck_stems, self.ck_lip):
+            mv.addWidget(box)
+        mv.addStretch(1)
+        upper.add(mix, 2)
         row2 = FlowLayout()
         self.b_go, self.b_cancel, self.b_folder = QPushButton(t("dub_generate")), QPushButton(t("dub_cancel")), QPushButton(t("dub_open_folder"))
         self.b_cancel.setEnabled(False); self.b_folder.setEnabled(False)
@@ -290,10 +314,10 @@ class DubbingPage(QWidget):
         if not self.flush():
             return
         try:
-            self.project = load_project(path)
+            project = load_project(path)
         except OVTError as e:
-            self.project = None
-            self.status.setText(str(e)); return
+            self.status.setText(str(e)); return          # what was open stays open and usable
+        self.project = project
         self.project_path = Path(path)
         self.apply_settings(self.project.get("dub_settings") or {})
         cues = cues_from_project(self.project)
@@ -320,12 +344,73 @@ class DubbingPage(QWidget):
             for r in range(len(cues)):
                 self._ensure_row_widgets(r)
         self.cue_table.resizeColumnsToContents()
+        self.cue_table.setColumnWidth(3, max(self.cue_table.columnWidth(3), 280))
         if len(cues) > EAGER_ROWS:              # widgets appear as rows are scrolled into view
             for col, width in ((5, 190), (6, 90), (7, 130)):
                 self.cue_table.setColumnWidth(col, width)
             self._show_visible_widgets()
         self._filling = False
+        self.fill_bulk_choices()
         self.update_timeline()
+
+    # ---- many sentences at once ----
+    def fill_bulk_choices(self):
+        t = self.ctx.t
+        cues = (self.project or {}).get("cues", [])
+        speakers = sorted({str(c.get("speaker") or "") for c in cues} - {""}, key=lambda x: (len(x), x))
+        keep = self.cb_filter.currentData()
+        self.cb_filter.blockSignals(True)
+        self.cb_filter.clear()
+        self.cb_filter.addItem(t("dub_all"), None)
+        for s in speakers:
+            n = sum(1 for c in cues if str(c.get("speaker") or "") == s)
+            self.cb_filter.addItem(t("dub_one") % (s, n), s)
+        self.cb_filter.setCurrentIndex(max(0, self.cb_filter.findData(keep)))
+        self.cb_filter.blockSignals(False)
+        self.cb_bulk_voice.clear()
+        self.cb_bulk_voice.addItem(t("dub_by_speaker"), "")
+        for v in self.voices:
+            self.cb_bulk_voice.addItem(v.name, v.id)
+        self.cb_bulk_spk.clear()
+        self.cb_bulk_spk.addItems(speakers or ["1"])
+        self.apply_filter()
+
+    def apply_filter(self, *_):
+        want = self.cb_filter.currentData()
+        for r, c in enumerate((self.project or {}).get("cues", [])):
+            self.cue_table.setRowHidden(r, want is not None and str(c.get("speaker") or "") != want)
+        self._show_visible_widgets()
+
+    def select_shown(self):
+        model, sel = self.cue_table.model(), self.cue_table.selectionModel()
+        sel.clearSelection()
+        for r in range(self.cue_table.rowCount()):
+            if not self.cue_table.isRowHidden(r):
+                sel.select(model.index(r, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+
+    def _chosen_rows(self):
+        return [i.row() for i in self.cue_table.selectionModel().selectedRows()
+                if not self.cue_table.isRowHidden(i.row())]
+
+    def set_voice_for_selected(self, voice_id):
+        rows = self._chosen_rows()
+        for r in rows:
+            self.project["cues"][r]["dub_voice"] = voice_id or None
+        self._after_bulk(rows)
+
+    def set_speaker_for_selected(self, speaker):
+        rows = self._chosen_rows()
+        for r in rows:
+            self.project["cues"][r]["speaker"] = speaker.strip()
+        self._after_bulk(rows)
+
+    def _after_bulk(self, rows):
+        if not rows:
+            self.status.setText(self.ctx.t("dub_select_first"))
+            return
+        self.mark_dirty()
+        self.fill_table()
+        self.status.setText(self.ctx.t("dub_applied") % len(rows))
 
     def _show_visible_widgets(self, *_):
         """Three controls per sentence for a whole film (thousands) froze the window for seconds: build what is seen."""
@@ -548,10 +633,14 @@ class DubbingPage(QWidget):
             return None
 
     def _set_cue(self, row: int, key: str, value):
+        if self.project is None or not 0 <= row < len(self.project["cues"]):
+            return
         self.project["cues"][row][key] = value
         self.mark_dirty()
 
     def mark_dirty(self):
+        if self.project is not None:
+            self.project["edited"] = True          # exports must use these sentences, not the first SRT
         self._dirty = True
         self._autosave.start()
 
@@ -599,6 +688,7 @@ class DubbingPage(QWidget):
         self._dirty, self._baseline, self._stamp = False, settings, self._mtime()
         if not quiet:
             self.status.setText(self.ctx.t("dub_saved"))
+            notify(self, self.ctx.t("dub_saved"))
         return True
 
     def _log_error(self, code, msg):
@@ -703,7 +793,8 @@ class DubbingPage(QWidget):
         self.log.clear(); self.bar.setValue(0); self.b_folder.setEnabled(False)
         self.thread = DubThread(self.ctx.paths, self.project, self.engine, self.cast(), self.cb_mode.currentData(),
                                 self.ck_keep.isChecked(), self.ck_video.isChecked(),
-                                out_dir=str(self.project_path.parent) if self.project_path else None, regenerate=regenerate,
+                                out_dir=self.ctx.settings.dir_audio or (str(self.project_path.parent) if self.project_path else None),
+                                video_dir=self.ctx.settings.dir_video or None, regenerate=regenerate,
                                 stems=self.ck_stems.isChecked(), original_db=self.sp_db.value(), lipsync=self.ck_lip.isChecked(),
                                 device=self.ctx.settings.device if self.ctx.settings.device in ("auto", "cpu", "cuda", "dml") else "auto")
         self.thread.progress.connect(self.on_progress)
@@ -749,6 +840,7 @@ class DubbingPage(QWidget):
             lines.append("⚠ " + self.ctx.t("dub_shared") + ": " + ", ".join(res["shared_voice_speakers"]))
         self.log.setPlainText("\n".join(lines))
         self.status.setText(self.ctx.t("dub_done"))
+        notify(self, "%s\n%s" % (self.ctx.t("dub_done"), outs.get("video") or outs.get("mixed_wav") or outs.get("dub_wav")))
 
     def _dub_wave(self, wav, duration):
         if not wav or self.wf is not None:
@@ -768,6 +860,7 @@ class DubbingPage(QWidget):
         self._log_error(code, msg)
         self.status.setText("[%s] %s" % (code, msg))
         self.log.setPlainText(msg)
+        notify(self, msg, "error")
 
     def on_cancelled(self):
         self._end()
