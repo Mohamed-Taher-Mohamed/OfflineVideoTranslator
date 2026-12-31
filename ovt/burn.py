@@ -101,7 +101,8 @@ def burn(ff, video, cues: List[sub.Cue], style: Style, out_dir, progress: Option
     if " ass " not in filters:
         raise OVTError("This FFmpeg cannot draw subtitles (no libass). Use the FFmpeg from the setup window.")
     w, h, rate, duration = _video_info(ff, video)
-    rate = int(min(max(rate * 1.2, w * h * 3), 40_000_000))
+    # the floor matters for the Windows encoders: too few bits smear the thin outlines of the letters
+    rate = int(min(max(rate * 1.2, w * h * 5, 1_500_000), 40_000_000))
     have = ff._run([ff.ffmpeg, "-hide_banner", "-encoders"], timeout=60).stdout.decode("utf-8", "replace")
     # LGPL builds have no x264: try what this FFmpeg and this PC offer, best first
     encoders = [e for e in ("libx264", "libopenh264", "h264_mf", "mpeg4") if " %s " % e in have] or ["mpeg4"]
