@@ -18,7 +18,10 @@ def test_diag_reports_missing_models_honestly_then_passes(tmp_path):
     mm.import_model("mt", make_argos(tmp_path / "t.argosmodel"), "m")
     checks = run_diagnostics(paths)
     assert status(checks)["models installed"] is True
-    assert format_report(checks).splitlines()[-1] == "RESULT: %d passed, 0 failed" % len(checks)
+    # the two models here are stand-ins: the checks that really load them must say so, everything else passes
+    real = {"translation test", "speech model loads"}
+    assert {n for n, ok, _ in checks if not ok} <= real and not status(checks)["translation test"]
+    assert format_report(checks).splitlines()[-1].startswith("RESULT: ")
 
 
 def test_a_broken_component_is_reported_not_crashing(tmp_path, monkeypatch):

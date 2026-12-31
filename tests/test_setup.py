@@ -175,7 +175,7 @@ def test_short_pages_do_not_scroll_like_the_tall_one(tmp_path):
     w = MainWindow(ctx)
     w.resize(1366, 700)
     w.show()
-    for row in (w.nav.count() - 1, 1):    # the tall dubbing page first, then the short editor page
+    for row in (w.nav.count() - 1, 5):    # the tall dubbing page first, then the short error-log page
         w.nav.setCurrentRow(row)
         for _ in range(3):
             app.processEvents()

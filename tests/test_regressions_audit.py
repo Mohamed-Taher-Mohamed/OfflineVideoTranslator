@@ -285,3 +285,24 @@ def test_hang_watch_writes_where_a_silent_job_is_stuck(tmp_path):
     w.stop()
     text = (tmp_path / "logs" / "hang-stacks.txt").read_text(encoding="utf-8")
     assert "test_hang_watch_writes_where_a_silent_job_is_stuck" in text
+
+
+def test_deep_program_folder_is_reported():
+    from ovt.gui.__main__ import long_path_folder
+    real = "F:\\" + "فولدر طويل\\" * 16 + "OfflineVideoTranslator\\OfflineVideoTranslator.exe"
+    assert long_path_folder(real, "win32") and not long_path_folder("F:\\OVT\\OfflineVideoTranslator.exe", "win32")
+
+
+def test_broken_translation_engine_stops_before_speech_recognition(tmp_path):
+    from ovt.errors import OVTError
+    from ovt.pipeline import JobOptions, Pipeline
+
+    class Broken:
+        load_errors, argos, nllb = ["argos-en-ar: DLL load failed: The filename or extension is too long."], {}, None
+
+        def close(self):
+            pass
+    p = Pipeline.__new__(Pipeline)
+    p.translator_factory = Broken
+    with pytest.raises(OVTError, match="nothing was started"):
+        p._check_translator_loads(JobOptions(input_path="x"))

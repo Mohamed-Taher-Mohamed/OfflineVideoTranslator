@@ -67,6 +67,12 @@ def main():
     assert [a.get("tags", {}).get("language") for a in audio][-1] == "ara" and len(audio) == 2, audio
     shutil.copy2(speech, out / "original-speech.wav")
 
+    # Burned-in Arabic subtitles with the downloaded FFmpeg (libass + a Windows font)
+    from ovt import burn, subtitles
+    from ovt.media import FFmpeg
+    burned = burn.burn(FFmpeg(paths.engines), video, subtitles.load_subtitles(next(out.glob("*.ar.srt"))), burn.Style(), out)
+    run("ffmpeg", "-v", "error", "-ss", "1.5", "-i", burned, "-frames:v", "1", "-y", out / "burned-frame.png")
+
     # The speaker-detection path (reported from a real PC as stopping at 19% forever)
     from ovt.config import Settings
     from ovt.downloader import download_speaker_package

@@ -146,3 +146,14 @@ ovt/components.py
 ovt/gui/setup_dialog.py
 tests/test_setup.py
 ovt/gui/flow.py
+ovt/gui/ui.py
+ovt/cue_ops.py
+ovt/gui/studio.py
+tests/test_studio.py
+ovt/burn.py
+ovt/gui/burn_dialog.py
+tests/test_burn.py
+tests/test_stress_findings.py
+ovt/outputs.py
+ovt/gui/notify.py
+tests/test_places_notify.py
